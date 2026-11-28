@@ -43,6 +43,7 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -67,6 +68,7 @@ class MainActivity : AppCompatActivity() {
     private var isLicenseVerified: Boolean = false
     private var isCameraLiveActive: Boolean = false
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var cameraChooserPhotoUri: Uri? = null
 
     private var pendingCamLeft: Int = -1
     private var pendingCamTop: Int = -1
@@ -100,14 +102,28 @@ class MainActivity : AppCompatActivity() {
     ) { result ->
         val cb = filePathCallback
         filePathCallback = null
+        val capturedPhotoUri = cameraChooserPhotoUri
+        cameraChooserPhotoUri = null
+
         if (cb == null) return@registerForActivityResult
 
-        if (result.resultCode == RESULT_OK && result.data != null) {
-            val uris = WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
-            cb.onReceiveValue(uris ?: emptyArray())
-        } else {
-            cb.onReceiveValue(null)
+        if (result.resultCode == RESULT_OK) {
+            val parsed = WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
+            if (parsed != null && parsed.isNotEmpty()) {
+                cb.onReceiveValue(parsed)
+                return@registerForActivityResult
+            }
+            val dataUri = result.data?.data
+            if (dataUri != null) {
+                cb.onReceiveValue(arrayOf(dataUri))
+                return@registerForActivityResult
+            }
+            if (capturedPhotoUri != null) {
+                cb.onReceiveValue(arrayOf(capturedPhotoUri))
+                return@registerForActivityResult
+            }
         }
+        cb.onReceiveValue(null)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -196,6 +212,30 @@ class MainActivity : AppCompatActivity() {
 
                     this@MainActivity.filePathCallback?.onReceiveValue(null)
                     this@MainActivity.filePathCallback = filePathCallback
+                    cameraChooserPhotoUri = null
+
+                    val extraIntents = mutableListOf<Intent>()
+
+                    val capturePhotoIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+                    if (capturePhotoIntent.resolveActivity(packageManager) != null) {
+                        try {
+                            val photoFile = File(cacheDir, "chooser_${System.currentTimeMillis()}.jpg")
+                            val authority = "${packageName}.fileprovider"
+                            val uri = FileProvider.getUriForFile(this@MainActivity, authority, photoFile)
+                            cameraChooserPhotoUri = uri
+                            capturePhotoIntent.putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                            capturePhotoIntent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                            extraIntents.add(capturePhotoIntent)
+                        } catch (ex: Exception) {
+                            Log.w("MainActivity", "FileProvider foto tidak tersedia, lanjut tanpa EXTRA_OUTPUT", ex)
+                            extraIntents.add(capturePhotoIntent)
+                        }
+                    }
+
+                    val captureVideoIntent = Intent(MediaStore.ACTION_VIDEO_CAPTURE)
+                    if (captureVideoIntent.resolveActivity(packageManager) != null) {
+                        extraIntents.add(captureVideoIntent)
+                    }
 
                     val pickIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
@@ -208,9 +248,10 @@ class MainActivity : AppCompatActivity() {
                         type = "*/*"
                         putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
                     }
+                    extraIntents.add(docIntent)
 
-                    val chooserIntent = Intent.createChooser(pickIntent, "Pilih Foto/Video").apply {
-                        putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(docIntent))
+                    val chooserIntent = Intent.createChooser(pickIntent, "Pilih Foto / Video / Kamera").apply {
+                        putExtra(Intent.EXTRA_INITIAL_INTENTS, extraIntents.toTypedArray())
                     }
 
                     return try {
@@ -219,6 +260,7 @@ class MainActivity : AppCompatActivity() {
                     } catch (ex: Exception) {
                         Log.e("MainActivity", "Gagal membuka file chooser", ex)
                         this@MainActivity.filePathCallback = null
+                        cameraChooserPhotoUri = null
                         false
                     }
                 }
