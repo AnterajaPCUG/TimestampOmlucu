@@ -1,6 +1,6 @@
 :root {
-  --bg: rgba(15, 23, 42, 0.86);
-  --card: rgba(30, 41, 59, 0.92);
+  --bg: #0b1120;
+  --card: rgba(30, 41, 59, 0.94);
   --border: #334155;
   --text: #f8fafc;
   --muted: #94a3b8;
@@ -19,10 +19,18 @@
 }
 
 body {
-  background: transparent;
+  background: var(--bg);
   color: var(--text);
   line-height: 1.4;
   padding-bottom: 32px;
+}
+
+.sr-only-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .app-header {
@@ -70,7 +78,7 @@ body {
 
 .canvas-wrapper {
   width: 100%;
-  background: rgba(0, 0, 0, 0.12);
+  background: #0f172a;
   border-radius: 8px;
   overflow: hidden;
   display: flex;
@@ -113,6 +121,7 @@ body {
   align-items: center;
   justify-content: center;
   text-align: center;
+  touch-action: manipulation;
 }
 
 .btn:disabled {
