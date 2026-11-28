@@ -87,7 +87,7 @@ class MainActivity : AppCompatActivity() {
 
         setupUi()
 
-        val deviceId = getDeviceId()
+        val deviceId = getUniqueDeviceId()
         val savedKey = getSavedLicenseKey()
 
         if (savedKey.isNotEmpty() && verifyLicenseLocally(deviceId, savedKey)) {
@@ -159,7 +159,7 @@ class MainActivity : AppCompatActivity() {
             text = "Ambil Foto"
             setOnClickListener {
                 if (!isLicenseVerified) {
-                    showLicenseDialog(getDeviceId(), getSavedLicenseKey())
+                    showLicenseDialog(getUniqueDeviceId(), getSavedLicenseKey())
                     return@setOnClickListener
                 }
                 takePhotoWithTimestamp()
@@ -170,7 +170,7 @@ class MainActivity : AppCompatActivity() {
             text = "Galeri"
             setOnClickListener {
                 if (!isLicenseVerified) {
-                    showLicenseDialog(getDeviceId(), getSavedLicenseKey())
+                    showLicenseDialog(getUniqueDeviceId(), getSavedLicenseKey())
                     return@setOnClickListener
                 }
                 galleryLauncher.launch("image/*")
@@ -199,7 +199,7 @@ class MainActivity : AppCompatActivity() {
         return "TIMESTAMP CAMERA\nWaktu : $now"
     }
 
-    private fun getDeviceId(): String {
+    private fun getUniqueDeviceId(): String {
         val androidId = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)
         return if (androidId.isNullOrBlank()) "UNKNOWN-DEVICE" else androidId.uppercase(Locale.ROOT)
     }
@@ -226,7 +226,7 @@ class MainActivity : AppCompatActivity() {
         onResult: (valid: Boolean, message: String) -> Unit
     ) {
         cameraExecutor.execute {
-            val deviceId = getDeviceId()
+            val deviceId = getUniqueDeviceId()
             val isValid = verifyLicenseLocally(deviceId, inputKey)
             if (isValid) {
                 onResult(true, "Lisensi valid")
