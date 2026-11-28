@@ -25,12 +25,12 @@ body {
   padding-bottom: 32px;
 }
 
-body.cam-live-mode {
-  background: transparent !important;
+body.cam-live-mode,
+body.cam-live-mode .container,
+body.cam-live-mode .preview-section {
+  background: var(--bg) !important;
 }
 
-body.cam-live-mode .container,
-body.cam-live-mode .preview-section,
 body.cam-live-mode .canvas-wrapper {
   background: transparent !important;
 }
@@ -287,4 +287,4 @@ input[type="range"] {
 
 .mt-10 { margin-top: 10px; }
 .mb-8 { margin-bottom: 8px; }
-    
+  
