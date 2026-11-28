@@ -64,7 +64,6 @@ let isProcessingVideo = false;
 let processStartTime = 0;
 let processInterval = null;
 
-// Callback dari Kotlin NativeBridge
 window.onNativeStatus = function (msg) {
   statusText.textContent = msg;
 };
@@ -187,6 +186,7 @@ document.getElementById('btnFetchAddress').addEventListener('click', async () =>
     statusText.textContent = 'Gagal memuat alamat otomatis (cek koneksi internet).';
   }
 });
+
 // === BAGIAN 2: PETA TILE, KAMERA, LAMPU, GALERI & KONTROL ===
 function latLngToTile(lat, lng, zoom) {
   const n = Math.pow(2, zoom);
@@ -255,22 +255,23 @@ function stopWebCamera() {
 }
 
 async function startWebCameraIfNeeded() {
-  if (window.NativeBridge && typeof window.NativeBridge.switchCamera === 'function') {
+  if (window.NativeBridge && typeof window.NativeBridge.openCamera === 'function') {
     stopWebCamera();
     mediaMode = 'live-overlay';
-    statusText.textContent = 'Mode kamera live native aktif.';
+    window.NativeBridge.openCamera(webFacingMode);
+    statusText.textContent = 'Meminta kamera native...';
     return;
   }
 
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     statusText.textContent =
-      'Kamera langsung tidak didukung di konteks ini. Gunakan "Pilih Foto/Video Galeri" lalu pilih Kamera.';
+      'Kamera langsung tidak didukung di konteks ini. Gunakan "Pilih Foto/Video Galeri".';
     return;
   }
 
   try {
     stopWebCamera();
-    await new Promise((r) => setTimeout(r, 350));
+    await new Promise((r) => setTimeout(r, 250));
 
     webCamStream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: { ideal: webFacingMode } },
@@ -295,13 +296,12 @@ document.getElementById('btnStartCam').addEventListener('click', () => {
 });
 
 document.getElementById('btnSwitchCam').addEventListener('click', () => {
+  webFacingMode = webFacingMode === 'environment' ? 'user' : 'environment';
   if (window.NativeBridge && typeof window.NativeBridge.switchCamera === 'function') {
     mediaMode = 'live-overlay';
-    window.NativeBridge.switchCamera();
+    window.NativeBridge.switchCamera(webFacingMode);
     return;
   }
-
-  webFacingMode = webFacingMode === 'environment' ? 'user' : 'environment';
   startWebCameraIfNeeded();
 });
 
@@ -335,6 +335,8 @@ document.getElementById('galleryInput').addEventListener('change', (e) => {
       mediaMode = 'gallery-video';
       statusText.textContent = `Video galeri dimuat: ${file.name}.`;
     };
+  } else {
+    statusText.textContent = `Format file belum didukung: ${file.name}`;
   }
   e.target.value = '';
 });
@@ -386,7 +388,8 @@ mapScale.addEventListener('input', () => {
 mapOpacity.addEventListener('input', () => {
   mapOpacityVal.textContent = `${mapOpacity.value}%`;
 });
- // === BAGIAN 3: RENDER OVERLAY MEPET POJOK, SIMPAN FOTO & PROSES VIDEO ===
+
+// === BAGIAN 3: RENDER OVERLAY MEPET POJOK, SIMPAN FOTO & PROSES VIDEO ===
 function calcPosXY(pos, itemW, itemH, canvasW, canvasH, pad) {
   let x = pad;
   let y = pad;
@@ -457,6 +460,9 @@ function renderLoop() {
   canvas.height = LOCKED_HEIGHT;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
   if (
     (mediaMode === 'gallery-video' || mediaMode === 'web-camera') &&
     sourceVideo.videoWidth &&
@@ -483,8 +489,7 @@ function drawOverlays() {
   const w = canvas.width;
   const h = canvas.height;
   const minSide = Math.min(w, h);
-  // Mepet ke pojok seperti aplikasi Timestamp
-  const pad = Math.max(2, Math.round(minSide * 0.005));
+  const pad = Math.max(8, Math.round(minSide * 0.015));
   const textScale = Number(fontScale.value) / 100;
 
   ctx.filter = 'none';
@@ -508,7 +513,7 @@ function drawOverlays() {
     ctx.restore();
   }
 
-  // 2. Peta Mini Mepet Pojok (Ukuran, 6 Posisi + Opacity + Pin Merah)
+  // 2. Peta Mini (Ukuran, 6 Posisi + Opacity + Pin Merah)
   if (showMap.checked) {
     const mScale = Number(mapScale.value) / 100;
     const mapCardSize = Math.round(minSide * 0.25 * mScale);
@@ -538,7 +543,7 @@ function drawOverlays() {
     ctx.restore();
   }
 
-  // 3. Teks Rata Kanan Mepet Pojok Bawah
+  // 3. Teks Rata Kanan Pojok Bawah
   const rawFont = minSide * 0.024 * textScale;
   const baseFont = Math.max(13, Math.min(28, Math.round(rawFont)));
   const lineHeight = Math.round(baseFont * 1.24);
@@ -729,4 +734,3 @@ function stopVideoProcessing() {
 }
 
 init();
-    
