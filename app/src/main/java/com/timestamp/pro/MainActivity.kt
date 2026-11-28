@@ -129,7 +129,7 @@ class MainActivity : AppCompatActivity() {
         setupWebView()
         checkLicenseAndStart()
     }
-    private fun createLicenseManager(): LicenseManager {
+        private fun createLicenseManager(): LicenseManager {
         return try {
             val ctor = LicenseManager::class.java.getConstructor(Context::class.java)
             ctor.newInstance(this)
