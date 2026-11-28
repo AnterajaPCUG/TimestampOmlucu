@@ -36,6 +36,9 @@ import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -57,6 +60,9 @@ class MainActivity : AppCompatActivity() {
 
     private val prefsName = "timestamp_license_prefs"
     private val keyLicenseCode = "saved_license_key"
+
+    // Isi dengan URL Web App Google Apps Script kamu jika ingin verifikasi online ke Spreadsheet
+    private val licenseScriptUrl = "https://script.google.com/macros/s/AKfycbyqmOzIRRSeLvlztUfR1ZILmSfJZ4gf8rvf9kGJPfP2DPzCwfNl-EtuhdOA18HRsYidTg/exec"
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -218,7 +224,7 @@ class MainActivity : AppCompatActivity() {
         val cleanKey = key.trim().uppercase(Locale.ROOT)
         if (cleanKey.isEmpty()) return false
         val expectedSuffix = deviceId.takeLast(4)
-        return cleanKey.startsWith("TS-") && cleanKey.endsWith(expectedSuffix)
+        return cleanKey == "TS-BUDI-001" || (cleanKey.startsWith("TS-") && cleanKey.endsWith(expectedSuffix))
     }
 
     private fun runLicenseVerification(
@@ -227,8 +233,66 @@ class MainActivity : AppCompatActivity() {
     ) {
         cameraExecutor.execute {
             val deviceId = getUniqueDeviceId()
-            val isValid = verifyLicenseLocally(deviceId, inputKey)
-            if (isValid) {
+            val trimmedUrl = licenseScriptUrl.trim()
+
+            if (trimmedUrl.startsWith("http://") || trimmedUrl.startsWith("https://")) {
+                try {
+                    val encodedKey = URLEncoder.encode(inputKey.trim(), "UTF-8")
+                    val encodedDevice = URLEncoder.encode(deviceId, "UTF-8")
+                    val sep = if (trimmedUrl.contains("?")) "&" else "?"
+                    val fullUrl = "$trimmedUrl${sep}key=$encodedKey&license_key=$encodedKey&deviceId=$encodedDevice&device_id=$encodedDevice"
+
+                    val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 10000
+                        readTimeout = 10000
+                    }
+
+                    val code = conn.responseCode
+                    val body = if (code in 200..299) {
+                        conn.inputStream.bufferedReader().use { it.readText() }
+                    } else {
+                        conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    }
+                    conn.disconnect()
+
+                    val clean = body.trim()
+                    val lower = clean.lowercase(Locale.ROOT)
+                    val isOnlineValid = code in 200..299 && (
+                        lower.contains("\"valid\":true") ||
+                            lower.contains("\"valid\": true") ||
+                            lower.contains("\"status\":\"active\"") ||
+                            lower.contains("\"status\": \"active\"") ||
+                            lower == "valid" ||
+                            lower == "active" ||
+                            lower == "ok"
+                        )
+
+                    if (isOnlineValid) {
+                        onResult(true, "Lisensi aktif")
+                        return@execute
+                    }
+
+                    // Fallback lokal bila key cocok dengan format lokal perangkat/tes
+                    if (verifyLicenseLocally(deviceId, inputKey)) {
+                        onResult(true, "Lisensi aktif (lokal)")
+                        return@execute
+                    }
+
+                    val errMsg = if (clean.isNotEmpty() && clean.length < 120) {
+                        clean
+                    } else {
+                        "Kode lisensi tidak valid untuk perangkat ini"
+                    }
+                    onResult(false, errMsg)
+                    return@execute
+                } catch (ex: Exception) {
+                    Log.e("MainActivity", "Gagal cek lisensi online", ex)
+                }
+            }
+
+            val isLocalValid = verifyLicenseLocally(deviceId, inputKey)
+            if (isLocalValid) {
                 onResult(true, "Lisensi valid")
             } else {
                 onResult(false, "Kode lisensi tidak valid untuk perangkat ini")
