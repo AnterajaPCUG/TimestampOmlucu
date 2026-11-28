@@ -155,17 +155,19 @@ class MainActivity : AppCompatActivity() {
 
         previewView = PreviewView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
             )
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            scaleType = PreviewView.ScaleType.FILL_CENTER
             visibility = View.GONE
         }
         rootContainer.addView(previewView)
 
         webView = WebView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
             )
             setBackgroundColor(Color.parseColor("#0B1120"))
             settings.apply {
@@ -313,14 +315,14 @@ class MainActivity : AppCompatActivity() {
                 }
                 webView.setBackgroundColor(Color.TRANSPARENT)
                 webView.evaluateJavascript(
-                    "document.body.classList.add('cam-live-mode');",
+                    "document.documentElement.classList.add('cam-live-mode'); document.body.classList.add('cam-live-mode');",
                     null
                 )
             } else {
                 previewView.visibility = View.GONE
                 webView.setBackgroundColor(Color.parseColor("#0B1120"))
                 webView.evaluateJavascript(
-                    "document.body.classList.remove('cam-live-mode');",
+                    "document.documentElement.classList.remove('cam-live-mode'); document.body.classList.remove('cam-live-mode');",
                     null
                 )
             }
