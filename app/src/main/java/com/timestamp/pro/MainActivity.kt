@@ -68,6 +68,11 @@ class MainActivity : AppCompatActivity() {
     private var isCameraLiveActive: Boolean = false
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
 
+    private var pendingCamLeft: Int = -1
+    private var pendingCamTop: Int = -1
+    private var pendingCamWidth: Int = -1
+    private var pendingCamHeight: Int = -1
+
     private val prefsName = "timestamp_license_prefs"
     private val keyLicenseCode = "saved_license_key"
 
@@ -81,6 +86,7 @@ class MainActivity : AppCompatActivity() {
         if (cameraGranted) {
             isCameraLiveActive = true
             setCameraLiveSurface(true)
+            requestCanvasRectFromWeb()
             startCamera()
         } else {
             isCameraLiveActive = false
@@ -160,6 +166,9 @@ class MainActivity : AppCompatActivity() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     setCameraLiveSurface(isCameraLiveActive)
+                    if (isCameraLiveActive) {
+                        requestCanvasRectFromWeb()
+                    }
                     notifyWebStatus("UI Web aktif.")
                 }
             }
@@ -214,10 +223,46 @@ class MainActivity : AppCompatActivity() {
         setContentView(rootContainer)
     }
 
+    private fun applyPreviewRectPx(left: Int, top: Int, width: Int, height: Int) {
+        if (width <= 10 || height <= 10) return
+        val params = FrameLayout.LayoutParams(width, height).apply {
+            leftMargin = left
+            topMargin = top
+        }
+        previewView.layoutParams = params
+        previewView.requestLayout()
+    }
+
+    private fun requestCanvasRectFromWeb() {
+        runOnUiThread {
+            if (!::webView.isInitialized) return@runOnUiThread
+            webView.evaluateJavascript(
+                """
+                (function() {
+                  var c = document.getElementById('outputCanvas');
+                  if (!c || !window.NativeBridge || !window.NativeBridge.updateCameraRect) return;
+                  var r = c.getBoundingClientRect();
+                  var dpr = window.devicePixelRatio || 1;
+                  window.NativeBridge.updateCameraRect(
+                    Math.round(r.left * dpr),
+                    Math.round(r.top * dpr),
+                    Math.round(r.width * dpr),
+                    Math.round(r.height * dpr)
+                  );
+                })();
+                """.trimIndent(),
+                null
+            )
+        }
+    }
+
     private fun setCameraLiveSurface(active: Boolean) {
         runOnUiThread {
             if (active) {
                 previewView.visibility = View.VISIBLE
+                if (pendingCamWidth > 10 && pendingCamHeight > 10) {
+                    applyPreviewRectPx(pendingCamLeft, pendingCamTop, pendingCamWidth, pendingCamHeight)
+                }
                 webView.setBackgroundColor(Color.TRANSPARENT)
                 webView.evaluateJavascript(
                     "document.body.classList.add('cam-live-mode');",
@@ -284,6 +329,19 @@ class MainActivity : AppCompatActivity() {
 
     inner class NativeBridge {
         @JavascriptInterface
+        fun updateCameraRect(left: Int, top: Int, width: Int, height: Int) {
+            pendingCamLeft = left
+            pendingCamTop = top
+            pendingCamWidth = width
+            pendingCamHeight = height
+            runOnUiThread {
+                if (isCameraLiveActive) {
+                    applyPreviewRectPx(left, top, width, height)
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun openCamera(facing: String? = null) {
             runOnUiThread {
                 if (!isLicenseVerified) {
@@ -297,6 +355,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 isCameraLiveActive = true
                 setCameraLiveSurface(true)
+                requestCanvasRectFromWeb()
                 ensurePermissionsAndCamera()
             }
         }
@@ -316,6 +375,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 isCameraLiveActive = true
                 setCameraLiveSurface(true)
+                requestCanvasRectFromWeb()
                 ensurePermissionsAndCamera()
             }
         }
