@@ -19,19 +19,19 @@
       </div>
 
       <div class="source-controls">
-        <button id="btnStartCam" class="btn btn-primary">Buka Kamera</button>
-        <button id="btnSwitchCam" class="btn btn-secondary">Balik Kamera</button>
+        <button id="btnStartCam" type="button" class="btn btn-primary">Buka Kamera</button>
+        <button id="btnSwitchCam" type="button" class="btn btn-secondary">Balik Kamera</button>
         <button id="btnTorch" type="button" class="btn btn-lamp">⚡ Lampu: OFF</button>
-        <label class="btn btn-accent file-btn">
+        <label for="galleryInput" class="btn btn-accent file-btn">
           Pilih Foto/Video Galeri
-          <input type="file" id="galleryInput" accept="*/*" hidden />
         </label>
+        <input type="file" id="galleryInput" accept="image/*,video/*" class="sr-only-input" />
       </div>
 
       <div class="action-controls">
-        <button id="btnCapturePhoto" class="btn btn-success">Simpan Foto</button>
-        <button id="btnProcessVideo" class="btn btn-warning">Proses Video</button>
-        <button id="btnDownloadResult" class="btn btn-primary" disabled>Unduh Hasil</button>
+        <button id="btnCapturePhoto" type="button" class="btn btn-success">Simpan Foto</button>
+        <button id="btnProcessVideo" type="button" class="btn btn-warning">Proses Video</button>
+        <button id="btnDownloadResult" type="button" class="btn btn-primary" disabled>Unduh Hasil</button>
         <span id="processTimer" class="record-timer hidden">00:00</span>
       </div>
       <p id="statusText" class="status-text">Siap. Pilih kamera atau ambil file polos dari galeri.</p>
@@ -104,10 +104,10 @@
       <div class="card">
         <h3>4. Logo (6 Posisi & Opacity)</h3>
         <div class="field">
-          <label class="btn btn-small btn-secondary file-btn">
+          <label for="logoInput" class="btn btn-small btn-secondary file-btn">
             Upload Gambar Logo
-            <input type="file" id="logoInput" accept="image/*" hidden />
           </label>
+          <input type="file" id="logoInput" accept="image/*" class="sr-only-input" />
           <button id="btnClearLogo" type="button" class="btn btn-small btn-outline">Hapus Logo</button>
         </div>
 
@@ -165,5 +165,5 @@
 
   <script src="app.js"></script>
 </body>
-              </html>
+  </html>
   
