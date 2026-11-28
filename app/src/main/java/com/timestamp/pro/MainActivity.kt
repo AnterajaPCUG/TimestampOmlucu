@@ -129,8 +129,7 @@ class MainActivity : AppCompatActivity() {
         setupWebView()
         checkLicenseAndStart()
     }
-
-    private fun createLicenseManager(): LicenseManager {
+        private fun createLicenseManager(): LicenseManager {
         return try {
             val ctor = LicenseManager::class.java.getConstructor(Context::class.java)
             ctor.newInstance(this)
@@ -198,7 +197,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Fallback bila LicenseManager memakai method 1 argumen atau sinkron
         try {
             val singleArgMethod = licenseManager.javaClass.methods.firstOrNull {
                 it.name in methodNames && it.parameterTypes.size == 1 && String::class.java.isAssignableFrom(it.parameterTypes[0])
@@ -241,12 +239,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun showLicenseDialog(deviceId: String, currentKey: String) {
         val dialogView = layoutInflater.inflate(R.layout.dialog_license, null)
-        val tvDeviceId = dialogView.findViewById<TextView>(R.id.tvDeviceId)
-        val etLicenseKey = dialogView.findViewById<EditText>(R.id.etLicenseKey)
-        val btnActivate = dialogView.findViewById<Button>(R.id.btnActivate)
+        val deviceIdView = dialogView.findViewById<TextView>(R.id.tvDeviceId)
+        val licenseKeyInput = dialogView.findViewById<EditText>(R.id.etLicenseKey)
+        val activateButton = dialogView.findViewById<Button>(R.id.btnActivate)
 
-        tvDeviceId.text = "ID Perangkat: $deviceId"
-        etLicenseKey.setText(currentKey)
+        deviceIdView?.text = "ID Perangkat: $deviceId"
+        licenseKeyInput?.setText(currentKey)
 
         val dialog = AlertDialog.Builder(this)
             .setTitle("Aktivasi Lisensi Aplikasi")
@@ -254,20 +252,20 @@ class MainActivity : AppCompatActivity() {
             .setCancelable(false)
             .create()
 
-        btnActivate.setOnClickListener {
-            val inputKey = etLicenseKey.text.toString().trim()
+        activateButton?.setOnClickListener {
+            val inputKey = licenseKeyInput?.text?.toString()?.trim().orEmpty()
             if (inputKey.isEmpty()) {
-                etLicenseKey.error = "Masukkan kode lisensi terlebih dahulu"
+                licenseKeyInput?.error = "Masukkan kode lisensi terlebih dahulu"
                 return@setOnClickListener
             }
 
-            btnActivate.isEnabled = false
-            btnActivate.text = "Memeriksa..."
+            activateButton.isEnabled = false
+            activateButton.text = "Memeriksa..."
 
             runLicenseVerification(inputKey) { valid: Boolean, message: String ->
                 runOnUiThread {
-                    btnActivate.isEnabled = true
-                    btnActivate.text = "Aktifkan"
+                    activateButton.isEnabled = true
+                    activateButton.text = "Aktifkan"
                     if (valid) {
                         storeLicenseKey(inputKey)
                         isLicenseVerified = true
@@ -275,7 +273,7 @@ class MainActivity : AppCompatActivity() {
                         Toast.makeText(this, "Lisensi aktif", Toast.LENGTH_SHORT).show()
                         ensurePermissionsAndCamera()
                     } else {
-                        etLicenseKey.error = message
+                        licenseKeyInput?.error = message
                         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
                     }
                 }
@@ -375,8 +373,7 @@ class MainActivity : AppCompatActivity() {
 
         webView.loadUrl("file:///android_asset/web/index.html")
     }
-
-    private fun startNativeCamera() {
+        private fun startNativeCamera() {
         if (!hasCameraPermission()) {
             permissionLauncher.launch(requiredPermissions)
             return
@@ -508,6 +505,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun mergeOverlayOntoSavedImage(uri: Uri, dataUrl: String, baseName: String) {
+        var sourceBitmap: Bitmap? = null
+        var overlayBitmap: Bitmap? = null
+        var scaledOverlay: Bitmap? = null
+        var mergedBitmap: Bitmap? = null
+
         try {
             val base64Part = dataUrl.substringAfter(",", "")
             if (base64Part.isBlank()) {
@@ -516,31 +518,33 @@ class MainActivity : AppCompatActivity() {
             }
 
             val overlayBytes = Base64.decode(base64Part, Base64.DEFAULT)
-            val overlayBitmap = BitmapFactory.decodeByteArray(overlayBytes, 0, overlayBytes.size)
+            overlayBitmap = BitmapFactory.decodeByteArray(overlayBytes, 0, overlayBytes.size)
                 ?: run {
                     runOnUiThread { notifyJsPhotoSaved("$baseName.jpg", uri.toString()) }
-    return
+                    return
+                }
+
+            sourceBitmap = contentResolver.openInputStream(uri)?.use { input ->
+                BitmapFactory.decodeStream(input)
+            } ?: run {
+                runOnUiThread { notifyJsPhotoSaved("$baseName.jpg", uri.toString()) }
+                return
             }
 
-            val mutableBitmap = originalBitmap.copy(Bitmap.Config.ARGB_8888, true)
-            val canvas = Canvas(mutableBitmap)
-            val scaledOverlay = Bitmap.createScaledBitmap(
+            mergedBitmap = sourceBitmap.copy(Bitmap.Config.ARGB_8888, true)
+            val canvas = Canvas(mergedBitmap)
+            scaledOverlay = Bitmap.createScaledBitmap(
                 overlayBitmap,
-                mutableBitmap.width,
-                mutableBitmap.height,
+                mergedBitmap.width,
+                mergedBitmap.height,
                 true
             )
             canvas.drawBitmap(scaledOverlay, 0f, 0f, null)
 
             contentResolver.openOutputStream(uri, "wt")?.use { out ->
-                mutableBitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
+                mergedBitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
                 out.flush()
             }
-
-            originalBitmap.recycle()
-            overlayBitmap.recycle()
-            scaledOverlay.recycle()
-            mutableBitmap.recycle()
 
             runOnUiThread {
                 notifyJsPhotoSaved("$baseName.jpg", uri.toString())
@@ -549,6 +553,11 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 notifyJsPhotoSaved("$baseName.jpg", uri.toString())
             }
+        } finally {
+            sourceBitmap?.recycle()
+            overlayBitmap?.recycle()
+            scaledOverlay?.recycle()
+            mergedBitmap?.recycle()
         }
     }
 
