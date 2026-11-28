@@ -239,9 +239,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun showLicenseDialog(deviceId: String, currentKey: String) {
         val dialogView = layoutInflater.inflate(R.layout.dialog_license, null)
-        val deviceIdLabel = dialogView.findViewById<TextView>(R.id.tvDeviceId)
+        val deviceIdLabel = dialogView.findViewById<TextView>(R.id.deviceIdlabel)
         val licenseKeyField = dialogView.findViewById<EditText>(R.id.etLicenseKey)
-        val activateBtn = dialogView.findViewById<Button>(R.id.btnActivate)
+        val activateBtn = dialogView.findViewById<Button>(R.id.activateBtn)
 
         deviceIdLabel?.text = "ID Perangkat: $deviceId"
         licenseKeyField?.setText(currentKey)
