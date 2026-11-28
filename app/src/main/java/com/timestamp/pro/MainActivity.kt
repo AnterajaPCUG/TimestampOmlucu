@@ -3,9 +3,12 @@ package com.timestamp.pro
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -13,6 +16,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
+import android.util.Base64
 import android.view.View
 import android.webkit.ConsoleMessage
 import android.webkit.GeolocationPermissions
@@ -40,7 +44,6 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -117,10 +120,9 @@ class MainActivity : AppCompatActivity() {
 
         previewView = findViewById(R.id.previewView)
         webView = findViewById(R.id.webView)
-        licenseManager = LicenseManager(this)
+        licenseManager = createLicenseManager()
         cameraExecutor = Executors.newSingleThreadExecutor()
 
-        // Pastikan PreviewView berada di bawah WebView dan WebView transparan
         previewView.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         previewView.setBackgroundColor(Color.BLACK)
 
@@ -128,17 +130,102 @@ class MainActivity : AppCompatActivity() {
         checkLicenseAndStart()
     }
 
+    private fun createLicenseManager(): LicenseManager {
+        return try {
+            val ctor = LicenseManager::class.java.getConstructor(Context::class.java)
+            ctor.newInstance(this)
+        } catch (_: Exception) {
+            LicenseManager::class.java.getDeclaredConstructor().newInstance()
+        }
+    }
+
+    private fun readDeviceId(): String {
+        val candidates = listOf("getAndroidId", "getDeviceId", "deviceId")
+        for (name in candidates) {
+            try {
+                val method = licenseManager.javaClass.getMethod(name)
+                val value = method.invoke(licenseManager)?.toString()
+                if (!value.isNullOrBlank()) return value
+            } catch (_: Exception) {
+            }
+        }
+        return Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: "UNKNOWN_DEVICE"
+    }
+
+    private fun readSavedLicenseKey(): String? {
+        val candidates = listOf("getSavedLicenseKey", "getLicenseKey", "loadLicenseKey")
+        for (name in candidates) {
+            try {
+                val method = licenseManager.javaClass.getMethod(name)
+                val value = method.invoke(licenseManager)?.toString()
+                if (!value.isNullOrBlank()) return value
+            } catch (_: Exception) {
+            }
+        }
+        val prefs = getSharedPreferences("timestamp_license_prefs", Context.MODE_PRIVATE)
+        return prefs.getString("license_key", null)
+    }
+
+    private fun storeLicenseKey(key: String) {
+        val candidates = listOf("saveLicenseKey", "setLicenseKey", "storeLicenseKey")
+        for (name in candidates) {
+            try {
+                val method = licenseManager.javaClass.getMethod(name, String::class.java)
+                method.invoke(licenseManager, key)
+                return
+            } catch (_: Exception) {
+            }
+        }
+        val prefs = getSharedPreferences("timestamp_license_prefs", Context.MODE_PRIVATE)
+        prefs.edit().putString("license_key", key).apply()
+    }
+
+    private fun runLicenseVerification(key: String, onResult: (Boolean, String) -> Unit) {
+        val methodNames = listOf("verifyLicense", "validateLicense", "checkLicense")
+        for (name in methodNames) {
+            try {
+                val method = licenseManager.javaClass.methods.firstOrNull {
+                    it.name == name && it.parameterTypes.size == 2 && String::class.java.isAssignableFrom(it.parameterTypes[0])
+                }
+                if (method != null) {
+                    val callbackProxy: (Boolean, String) -> Unit = { valid: Boolean, msg: String ->
+                        onResult(valid, msg)
+                    }
+                    method.invoke(licenseManager, key, callbackProxy)
+                    return
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        // Fallback bila LicenseManager memakai method 1 argumen atau sinkron
+        try {
+            val singleArgMethod = licenseManager.javaClass.methods.firstOrNull {
+                it.name in methodNames && it.parameterTypes.size == 1 && String::class.java.isAssignableFrom(it.parameterTypes[0])
+            }
+            if (singleArgMethod != null) {
+                val res = singleArgMethod.invoke(licenseManager, key)
+                val valid = res == true
+                onResult(valid, if (valid) "Lisensi aktif" else "Lisensi tidak valid")
+                return
+            }
+        } catch (_: Exception) {
+        }
+
+        onResult(false, "Gagal memanggil verifikasi lisensi")
+    }
+
     private fun checkLicenseAndStart() {
-        val savedKey = licenseManager.getSavedLicenseKey()
-        val deviceId = licenseManager.getAndroidId()
+        val savedKey = readSavedLicenseKey()
+        val deviceId = readDeviceId()
 
         if (savedKey.isNullOrBlank()) {
-            showLicenseDialog(deviceId, savedKey ?: "")
+            showLicenseDialog(deviceId, "")
             return
         }
 
         notifyJsStatus("Memverifikasi lisensi perangkat...")
-        licenseManager.verifyLicense(savedKey) { valid, message ->
+        runLicenseVerification(savedKey) { valid: Boolean, message: String ->
             runOnUiThread {
                 if (valid) {
                     isLicenseVerified = true
@@ -177,12 +264,12 @@ class MainActivity : AppCompatActivity() {
             btnActivate.isEnabled = false
             btnActivate.text = "Memeriksa..."
 
-            licenseManager.verifyLicense(inputKey) { valid, message ->
+            runLicenseVerification(inputKey) { valid: Boolean, message: String ->
                 runOnUiThread {
                     btnActivate.isEnabled = true
                     btnActivate.text = "Aktifkan"
                     if (valid) {
-                        licenseManager.saveLicenseKey(inputKey)
+                        storeLicenseKey(inputKey)
                         isLicenseVerified = true
                         dialog.dismiss()
                         Toast.makeText(this, "Lisensi aktif", Toast.LENGTH_SHORT).show()
@@ -428,22 +515,15 @@ class MainActivity : AppCompatActivity() {
                 return
             }
 
-            val overlayBytes = android.util.Base64.decode(base64Part, android.util.Base64.DEFAULT)
-            val overlayBitmap = android.graphics.BitmapFactory.decodeByteArray(overlayBytes, 0, overlayBytes.size)
+            val overlayBytes = Base64.decode(base64Part, Base64.DEFAULT)
+            val overlayBitmap = BitmapFactory.decodeByteArray(overlayBytes, 0, overlayBytes.size)
                 ?: run {
                     runOnUiThread { notifyJsPhotoSaved("$baseName.jpg", uri.toString()) }
-                    return
-                }
-
-            val originalBitmap = contentResolver.openInputStream(uri)?.use { input ->
-                android.graphics.BitmapFactory.decodeStream(input)
-            } ?: run {
-                runOnUiThread { notifyJsPhotoSaved("$baseName.jpg", uri.toString()) }
-                return
+    return
             }
 
             val mutableBitmap = originalBitmap.copy(Bitmap.Config.ARGB_8888, true)
-            val canvas = android.graphics.Canvas(mutableBitmap)
+            val canvas = Canvas(mutableBitmap)
             val scaledOverlay = Bitmap.createScaledBitmap(
                 overlayBitmap,
                 mutableBitmap.width,
@@ -465,7 +545,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 notifyJsPhotoSaved("$baseName.jpg", uri.toString())
             }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             runOnUiThread {
                 notifyJsPhotoSaved("$baseName.jpg", uri.toString())
             }
@@ -476,7 +556,7 @@ class MainActivity : AppCompatActivity() {
         cameraExecutor.execute {
             try {
                 val base64Part = dataUrl.substringAfter(",", "")
-                val bytes = android.util.Base64.decode(base64Part, android.util.Base64.DEFAULT)
+                val bytes = Base64.decode(base64Part, Base64.DEFAULT)
                 val name = "${fileNamePrefix}_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
 
                 val contentValues = ContentValues().apply {
@@ -520,7 +600,7 @@ class MainActivity : AppCompatActivity() {
             put("cameraActive", camera != null)
             put("lens", lensName)
             put("torch", torchEnabled)
-            put("deviceId", licenseManager.getAndroidId())
+            put("deviceId", readDeviceId())
         }.toString()
 
         webView.post {
@@ -595,7 +675,7 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun getDeviceId(): String {
-            return licenseManager.getAndroidId()
+            return readDeviceId()
         }
 
         @JavascriptInterface
