@@ -1,7 +1,9 @@
 package com.timestamp.pro
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -15,18 +17,23 @@ import android.os.Bundle
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
-import android.view.Gravity
 import android.view.ViewGroup
+import android.webkit.GeolocationPermissions
+import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
@@ -50,13 +57,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cameraExecutor: ExecutorService
     private lateinit var rootContainer: FrameLayout
     private lateinit var previewView: PreviewView
-    private lateinit var overlayTextView: TextView
-    private lateinit var captureButton: Button
-    private lateinit var galleryButton: Button
-    private lateinit var previewImageView: ImageView
+    private lateinit var webView: WebView
 
     private var imageCapture: ImageCapture? = null
+    private var cameraControlCamera: Camera? = null
+    private var lensFacing: Int = CameraSelector.LENS_FACING_BACK
     private var isLicenseVerified: Boolean = false
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
 
     private val prefsName = "timestamp_license_prefs"
     private val keyLicenseCode = "saved_license_key"
@@ -71,19 +78,22 @@ class MainActivity : AppCompatActivity() {
         if (cameraGranted) {
             startCamera()
         } else {
-            Toast.makeText(
-                this,
-                "Izin kamera diperlukan untuk mengambil foto timestamp.",
-                Toast.LENGTH_LONG
-            ).show()
+            notifyWebStatus("Izin kamera belum diberikan. Kamu tetap bisa pilih foto/video dari galeri.")
         }
     }
 
-    private val galleryLauncher = registerForActivityResult(
-        ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            applyOverlayToGalleryImage(uri)
+    private val webFileChooserLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val cb = filePathCallback
+        filePathCallback = null
+        if (cb == null) return@registerForActivityResult
+
+        if (result.resultCode == RESULT_OK && result.data != null) {
+            val uris = WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
+            cb.onReceiveValue(uris ?: emptyArray())
+        } else {
+            cb.onReceiveValue(null)
         }
     }
 
@@ -98,19 +108,21 @@ class MainActivity : AppCompatActivity() {
 
         if (savedKey.isNotEmpty() && verifyLicenseLocally(deviceId, savedKey)) {
             isLicenseVerified = true
+            loadWebApp()
             ensurePermissionsAndCamera()
         } else {
             showLicenseDialog(deviceId, savedKey)
         }
     }
 
+    @SuppressLint("SetJavaScriptEnabled")
     private fun setupUi() {
         rootContainer = FrameLayout(this).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            setBackgroundColor(Color.BLACK)
+            setBackgroundColor(Color.parseColor("#0B1120"))
         }
 
         previewView = PreviewView(this).apply {
@@ -118,91 +130,181 @@ class MainActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
+            visibility = FrameLayout.GONE
         }
         rootContainer.addView(previewView)
 
-        previewImageView = ImageView(this).apply {
+        webView = WebView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            visibility = ImageView.GONE
-            setBackgroundColor(Color.BLACK)
-        }
-        rootContainer.addView(previewImageView)
-
-        overlayTextView = TextView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.START
-            ).apply {
-                setMargins(36, 36, 36, 190)
+            setBackgroundColor(Color.parseColor("#0B1120"))
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = true
+                allowFileAccess = true
+                allowContentAccess = true
+                mediaPlaybackRequiresUserGesture = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             }
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#88000000"))
-            setPadding(20, 14, 20, 14)
-            textSize = 14f
-            typeface = Typeface.MONOSPACE
-            text = buildTimestampText()
-        }
-        rootContainer.addView(overlayTextView)
-
-        val buttonBar = LinearLayout(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            ).apply {
-                setMargins(24, 24, 24, 36)
-            }
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-
-        captureButton = Button(this).apply {
-            text = "Ambil Foto"
-            setOnClickListener {
-                if (!isLicenseVerified) {
-                    showLicenseDialog(getUniqueDeviceId(), getSavedLicenseKey())
-                    return@setOnClickListener
+            addJavascriptInterface(NativeBridge(), "NativeBridge")
+            webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    notifyWebStatus("UI Web aktif.")
                 }
-                takePhotoWithTimestamp()
             }
-        }
-
-        galleryButton = Button(this).apply {
-            text = "Galeri"
-            setOnClickListener {
-                if (!isLicenseVerified) {
-                    showLicenseDialog(getUniqueDeviceId(), getSavedLicenseKey())
-                    return@setOnClickListener
+            webChromeClient = object : WebChromeClient() {
+                override fun onPermissionRequest(request: PermissionRequest?) {
+                    request?.let {
+                        runOnUiThread { it.grant(it.resources) }
+                    }
                 }
-                galleryLauncher.launch("image/*")
+
+                override fun onGeolocationPermissionsShowPrompt(
+                    origin: String?,
+                    callback: GeolocationPermissions.Callback?
+                ) {
+                    callback?.invoke(origin, true, false)
+                }
+
+                override fun onShowFileChooser(
+                    webView: WebView?,
+                    filePathCallback: ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?
+                ): Boolean {
+                    this@MainActivity.filePathCallback?.onReceiveValue(null)
+                    this@MainActivity.filePathCallback = filePathCallback
+
+                    val intent = try {
+                        fileChooserParams?.createIntent()
+                    } catch (_: Exception) {
+                        null
+                    } ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                        putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
+                    }
+
+                    return try {
+                        webFileChooserLauncher.launch(Intent.createChooser(intent, "Pilih Foto/Video"))
+                        true
+                    } catch (ex: Exception) {
+                        Log.e("MainActivity", "Gagal membuka file chooser", ex)
+                        this@MainActivity.filePathCallback = null
+                        false
+                    }
+                }
             }
         }
-
-        val btnParams = LinearLayout.LayoutParams(
-            0,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            1f
-        ).apply {
-            marginStart = 12
-            marginEnd = 12
-        }
-
-        buttonBar.addView(captureButton, btnParams)
-        buttonBar.addView(galleryButton, btnParams)
-        rootContainer.addView(buttonBar)
+        rootContainer.addView(webView)
 
         setContentView(rootContainer)
     }
 
-    private fun buildTimestampText(): String {
-        val formatter = SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault())
-        val now = formatter.format(Date())
-        return "TIMESTAMP CAMERA\nWaktu : $now"
+    private fun resolveWebAssetUrl(): String {
+        val candidates = listOf(
+            "web/index.html",
+            "aplikasi/src/utama/aset/web/index.html",
+            "index.html"
+        )
+        for (path in candidates) {
+            try {
+                assets.open(path).close()
+                return "file:///android_asset/$path"
+            } catch (_: Exception) {
+            }
+        }
+        return "file:///android_asset/web/index.html"
+    }
+
+    private fun loadWebApp() {
+        val targetUrl = resolveWebAssetUrl()
+        runOnUiThread {
+            if (webView.url != targetUrl) {
+                webView.loadUrl(targetUrl)
+            }
+        }
+    }
+
+    private fun notifyWebStatus(message: String) {
+        val safeMsg = message.replace("\\", "\\\\").replace("'", "\\'")
+        runOnUiThread {
+            if (::webView.isInitialized) {
+                webView.evaluateJavascript(
+                    "if (typeof window.onNativeStatus === 'function') window.onNativeStatus('$safeMsg');",
+                    null
+                )
+            }
+        }
+    }
+
+    private fun notifyWebLampState(isOn: Boolean) {
+        runOnUiThread {
+            if (::webView.isInitialized) {
+                webView.evaluateJavascript(
+                    "if (typeof window.onNativeLampState === 'function') window.onNativeLampState($isOn);",
+                    null
+                )
+            }
+        }
+    }
+
+    inner class NativeBridge {
+        @JavascriptInterface
+        fun openCamera(facing: String? = null) {
+            runOnUiThread {
+                if (!isLicenseVerified) {
+                    showLicenseDialog(getUniqueDeviceId(), getSavedLicenseKey())
+                    return@runOnUiThread
+                }
+                if (facing == "user") {
+                    lensFacing = CameraSelector.LENS_FACING_FRONT
+                } else if (facing == "environment") {
+                    lensFacing = CameraSelector.LENS_FACING_BACK
+                }
+                ensurePermissionsAndCamera()
+            }
+        }
+
+        @JavascriptInterface
+        fun switchCamera(facing: String? = null) {
+            runOnUiThread {
+                if (!isLicenseVerified) return@runOnUiThread
+                lensFacing = when (facing) {
+                    "user" -> CameraSelector.LENS_FACING_FRONT
+                    "environment" -> CameraSelector.LENS_FACING_BACK
+                    else -> if (lensFacing == CameraSelector.LENS_FACING_BACK) {
+                        CameraSelector.LENS_FACING_FRONT
+                    } else {
+                        CameraSelector.LENS_FACING_BACK
+                    }
+                }
+                ensurePermissionsAndCamera()
+            }
+        }
+
+        @JavascriptInterface
+        fun setTorch(enabled: Boolean) {
+            runOnUiThread {
+                try {
+                    cameraControlCamera?.cameraControl?.enableTorch(enabled)
+                    notifyWebLampState(enabled)
+                } catch (ex: Exception) {
+                    Log.e("MainActivity", "Gagal mengatur torch", ex)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun capturePhoto() {
+            runOnUiThread {
+                if (!isLicenseVerified) return@runOnUiThread
+                takePhotoWithTimestamp()
+            }
+        }
     }
 
     private fun getUniqueDeviceId(): String {
@@ -273,7 +375,6 @@ class MainActivity : AppCompatActivity() {
                         return@execute
                     }
 
-                    // Fallback lokal bila key cocok dengan format lokal perangkat/tes
                     if (verifyLicenseLocally(deviceId, inputKey)) {
                         onResult(true, "Lisensi aktif (lokal)")
                         return@execute
@@ -302,9 +403,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun showLicenseDialog(deviceId: String, currentKey: String) {
         val dialogView = layoutInflater.inflate(R.layout.dialog_license, null)
-        val deviceIdLabel = dialogView.findViewById<TextView>(R.id.tvDeviceIdInfo)
+        val deviceIdLabel = dialogView.findViewById<android.widget.TextView>(R.id.tvDeviceIdInfo)
         val licenseKeyField = dialogView.findViewById<EditText>(R.id.etLicenseKey)
-        val licenseStatusLabel = dialogView.findViewById<TextView>(R.id.tvLicenseStatus)
+        val licenseStatusLabel = dialogView.findViewById<android.widget.TextView>(R.id.tvLicenseStatus)
         val activateBtn = dialogView.findViewById<Button>(R.id.btnVerifyLicense)
 
         deviceIdLabel?.text = "Device ID: $deviceId"
@@ -337,6 +438,7 @@ class MainActivity : AppCompatActivity() {
                         isLicenseVerified = true
                         dialog.dismiss()
                         Toast.makeText(this, "Lisensi aktif", Toast.LENGTH_SHORT).show()
+                        loadWebApp()
                         ensurePermissionsAndCamera()
                     } else {
                         licenseStatusLabel?.text = message
@@ -355,6 +457,11 @@ class MainActivity : AppCompatActivity() {
             != PackageManager.PERMISSION_GRANTED
         ) {
             needed.add(Manifest.permission.CAMERA)
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.ACCESS_FINE_LOCATION)
         }
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
@@ -381,15 +488,24 @@ class MainActivity : AppCompatActivity() {
 
             try {
                 cameraProvider.unbindAll()
-                cameraProvider.bindToLifecycle(
+                val selector = CameraSelector.Builder()
+                    .requireLensFacing(lensFacing)
+                    .build()
+                cameraControlCamera = cameraProvider.bindToLifecycle(
                     this,
-                    CameraSelector.DEFAULT_BACK_CAMERA,
+                    selector,
                     preview,
                     imageCapture
                 )
+                val label = if (lensFacing == CameraSelector.LENS_FACING_FRONT) {
+                    "Kamera depan native aktif."
+                } else {
+                    "Kamera belakang native aktif."
+                }
+                notifyWebStatus(label)
             } catch (ex: Exception) {
                 Log.e("MainActivity", "Gagal mengikat kamera", ex)
-                Toast.makeText(this, "Gagal membuka kamera", Toast.LENGTH_SHORT).show()
+                notifyWebStatus("Gagal membuka kamera native.")
             }
         }, ContextCompat.getMainExecutor(this))
     }
@@ -407,32 +523,18 @@ class MainActivity : AppCompatActivity() {
                     val bitmap = BitmapFactory.decodeFile(tempFile.absolutePath)
                     tempFile.delete()
                     if (bitmap != null) {
-                        val stamped = stampBitmap(bitmap, buildTimestampText())
+                        val formatter = SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault())
+                        val stamped = stampBitmap(bitmap, "TIMESTAMP CAMERA\nWaktu : ${formatter.format(Date())}")
                         saveAndShowBitmap(stamped)
                     }
                 }
 
                 override fun onError(exception: ImageCaptureException) {
                     Log.e("MainActivity", "Gagal mengambil foto", exception)
-                    Toast.makeText(this@MainActivity, "Gagal mengambil foto", Toast.LENGTH_SHORT).show()
+                    notifyWebStatus("Gagal mengambil foto.")
                 }
             }
         )
-    }
-
-    private fun applyOverlayToGalleryImage(uri: Uri) {
-        try {
-            contentResolver.openInputStream(uri)?.use { stream ->
-                val original = BitmapFactory.decodeStream(stream)
-                if (original != null) {
-                    val stamped = stampBitmap(original, buildTimestampText())
-                    saveAndShowBitmap(stamped)
-                }
-            }
-        } catch (ex: Exception) {
-            Log.e("MainActivity", "Gagal memproses foto galeri", ex)
-            Toast.makeText(this, "Gagal memproses foto galeri", Toast.LENGTH_SHORT).show()
-        }
     }
 
     private fun stampBitmap(source: Bitmap, timestampText: String): Bitmap {
@@ -487,14 +589,12 @@ class MainActivity : AppCompatActivity() {
                     "Timestamp Photo"
                 )
                 runOnUiThread {
-                    previewImageView.setImageBitmap(bitmap)
-                    previewImageView.visibility = ImageView.VISIBLE
-                    Toast.makeText(this, "Foto timestamp tersimpan", Toast.LENGTH_SHORT).show()
+                    notifyWebStatus("Foto tersimpan ke Galeri: ${outFile.name}")
                 }
             } catch (ex: Exception) {
                 Log.e("MainActivity", "Gagal menyimpan foto", ex)
                 runOnUiThread {
-                    Toast.makeText(this, "Gagal menyimpan foto", Toast.LENGTH_SHORT).show()
+                    notifyWebStatus("Gagal menyimpan foto ke Galeri.")
                 }
             }
         }
