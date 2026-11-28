@@ -17,6 +17,7 @@ import android.os.Bundle
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
@@ -29,6 +30,7 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -63,22 +65,27 @@ class MainActivity : AppCompatActivity() {
     private var cameraControlCamera: Camera? = null
     private var lensFacing: Int = CameraSelector.LENS_FACING_BACK
     private var isLicenseVerified: Boolean = false
+    private var isCameraLiveActive: Boolean = false
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
 
     private val prefsName = "timestamp_license_prefs"
     private val keyLicenseCode = "saved_license_key"
 
     // Isi dengan URL Web App Google Apps Script kamu jika ingin verifikasi online ke Spreadsheet
-    private val licenseScriptUrl = "https://script.google.com/macros/s/AKfycbyqmOzIRRSeLvlztUfR1ZILmSfJZ4gf8rvf9kGJPfP2DPzCwfNl-EtuhdOA18HRsYidTg/exec"
+    private val licenseScriptUrl = "MASUKKAN_URL_WEB_APP_APPS_SCRIPT_KAMU_DI_SINI"
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
         val cameraGranted = result[Manifest.permission.CAMERA] == true
         if (cameraGranted) {
+            isCameraLiveActive = true
+            setCameraLiveSurface(true)
             startCamera()
         } else {
-            notifyWebStatus("Izin kamera belum diberikan. Kamu tetap bisa pilih foto/video dari galeri.")
+            isCameraLiveActive = false
+            setCameraLiveSurface(false)
+            notifyWebStatus("Izin kamera ditolak. Kamu tetap bisa pilih foto/video dari galeri.")
         }
     }
 
@@ -109,7 +116,6 @@ class MainActivity : AppCompatActivity() {
         if (savedKey.isNotEmpty() && verifyLicenseLocally(deviceId, savedKey)) {
             isLicenseVerified = true
             loadWebApp()
-            ensurePermissionsAndCamera()
         } else {
             showLicenseDialog(deviceId, savedKey)
         }
@@ -130,7 +136,7 @@ class MainActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
-            visibility = FrameLayout.GONE
+            visibility = View.GONE
         }
         rootContainer.addView(previewView)
 
@@ -153,6 +159,7 @@ class MainActivity : AppCompatActivity() {
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
+                    setCameraLiveSurface(isCameraLiveActive)
                     notifyWebStatus("UI Web aktif.")
                 }
             }
@@ -175,6 +182,9 @@ class MainActivity : AppCompatActivity() {
                     filePathCallback: ValueCallback<Array<Uri>>?,
                     fileChooserParams: FileChooserParams?
                 ): Boolean {
+                    isCameraLiveActive = false
+                    setCameraLiveSurface(false)
+
                     this@MainActivity.filePathCallback?.onReceiveValue(null)
                     this@MainActivity.filePathCallback = filePathCallback
 
@@ -202,6 +212,26 @@ class MainActivity : AppCompatActivity() {
         rootContainer.addView(webView)
 
         setContentView(rootContainer)
+    }
+
+    private fun setCameraLiveSurface(active: Boolean) {
+        runOnUiThread {
+            if (active) {
+                previewView.visibility = View.VISIBLE
+                webView.setBackgroundColor(Color.TRANSPARENT)
+                webView.evaluateJavascript(
+                    "document.body.classList.add('cam-live-mode');",
+                    null
+                )
+            } else {
+                previewView.visibility = View.GONE
+                webView.setBackgroundColor(Color.parseColor("#0B1120"))
+                webView.evaluateJavascript(
+                    "document.body.classList.remove('cam-live-mode');",
+                    null
+                )
+            }
+        }
     }
 
     private fun resolveWebAssetUrl(): String {
@@ -265,6 +295,8 @@ class MainActivity : AppCompatActivity() {
                 } else if (facing == "environment") {
                     lensFacing = CameraSelector.LENS_FACING_BACK
                 }
+                isCameraLiveActive = true
+                setCameraLiveSurface(true)
                 ensurePermissionsAndCamera()
             }
         }
@@ -282,6 +314,8 @@ class MainActivity : AppCompatActivity() {
                         CameraSelector.LENS_FACING_BACK
                     }
                 }
+                isCameraLiveActive = true
+                setCameraLiveSurface(true)
                 ensurePermissionsAndCamera()
             }
         }
@@ -403,9 +437,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun showLicenseDialog(deviceId: String, currentKey: String) {
         val dialogView = layoutInflater.inflate(R.layout.dialog_license, null)
-        val deviceIdLabel = dialogView.findViewById<android.widget.TextView>(R.id.tvDeviceIdInfo)
+        val deviceIdLabel = dialogView.findViewById<TextView>(R.id.tvDeviceIdInfo)
         val licenseKeyField = dialogView.findViewById<EditText>(R.id.etLicenseKey)
-        val licenseStatusLabel = dialogView.findViewById<android.widget.TextView>(R.id.tvLicenseStatus)
+        val licenseStatusLabel = dialogView.findViewById<TextView>(R.id.tvLicenseStatus)
         val activateBtn = dialogView.findViewById<Button>(R.id.btnVerifyLicense)
 
         deviceIdLabel?.text = "Device ID: $deviceId"
@@ -439,7 +473,6 @@ class MainActivity : AppCompatActivity() {
                         dialog.dismiss()
                         Toast.makeText(this, "Lisensi aktif", Toast.LENGTH_SHORT).show()
                         loadWebApp()
-                        ensurePermissionsAndCamera()
                     } else {
                         licenseStatusLabel?.text = message
                         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
@@ -480,13 +513,13 @@ class MainActivity : AppCompatActivity() {
     private fun startCamera() {
         val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
         cameraProviderFuture.addListener({
-            val cameraProvider = cameraProviderFuture.get()
-            val preview = Preview.Builder().build().also {
-                it.setSurfaceProvider(previewView.surfaceProvider)
-            }
-            imageCapture = ImageCapture.Builder().build()
-
             try {
+                val cameraProvider = cameraProviderFuture.get()
+                val preview = Preview.Builder().build().also {
+                    it.setSurfaceProvider(previewView.surfaceProvider)
+                }
+                imageCapture = ImageCapture.Builder().build()
+
                 cameraProvider.unbindAll()
                 val selector = CameraSelector.Builder()
                     .requireLensFacing(lensFacing)
@@ -505,7 +538,9 @@ class MainActivity : AppCompatActivity() {
                 notifyWebStatus(label)
             } catch (ex: Exception) {
                 Log.e("MainActivity", "Gagal mengikat kamera", ex)
-                notifyWebStatus("Gagal membuka kamera native.")
+                isCameraLiveActive = false
+                setCameraLiveSurface(false)
+                notifyWebStatus("Kamera native gagal dibuka (${ex.javaClass.simpleName}).")
             }
         }, ContextCompat.getMainExecutor(this))
     }
