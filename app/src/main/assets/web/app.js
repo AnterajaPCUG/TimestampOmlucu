@@ -73,6 +73,21 @@ window.onNativeLampState = function (isOn) {
   syncLampButtonUI();
 };
 
+function syncCanvasCameraRect() {
+  if (!window.NativeBridge || typeof window.NativeBridge.updateCameraRect !== 'function') return;
+  const rect = canvas.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  window.NativeBridge.updateCameraRect(
+    Math.round(rect.left * dpr),
+    Math.round(rect.top * dpr),
+    Math.round(rect.width * dpr),
+    Math.round(rect.height * dpr)
+  );
+}
+
+window.addEventListener('scroll', syncCanvasCameraRect, { passive: true });
+window.addEventListener('resize', syncCanvasCameraRect);
+
 function init() {
   canvas.width = LOCKED_WIDTH;
   canvas.height = LOCKED_HEIGHT;
@@ -80,6 +95,7 @@ function init() {
   updateGpsUI();
   startGpsWatcher();
   loadMapTile(gpsState.lat, gpsState.lng);
+  setTimeout(syncCanvasCameraRect, 150);
   requestAnimationFrame(renderLoop);
 }
 
@@ -186,7 +202,6 @@ document.getElementById('btnFetchAddress').addEventListener('click', async () =>
     statusText.textContent = 'Gagal memuat alamat otomatis (cek koneksi internet).';
   }
 });
-
 // === BAGIAN 2: PETA TILE, KAMERA, LAMPU, GALERI & KONTROL ===
 function latLngToTile(lat, lng, zoom) {
   const n = Math.pow(2, zoom);
@@ -255,10 +270,12 @@ function stopWebCamera() {
 }
 
 async function startWebCameraIfNeeded() {
+  syncCanvasCameraRect();
   if (window.NativeBridge && typeof window.NativeBridge.openCamera === 'function') {
     stopWebCamera();
     mediaMode = 'live-overlay';
     window.NativeBridge.openCamera(webFacingMode);
+    setTimeout(syncCanvasCameraRect, 120);
     statusText.textContent = 'Meminta kamera native...';
     return;
   }
@@ -297,9 +314,11 @@ document.getElementById('btnStartCam').addEventListener('click', () => {
 
 document.getElementById('btnSwitchCam').addEventListener('click', () => {
   webFacingMode = webFacingMode === 'environment' ? 'user' : 'environment';
+  syncCanvasCameraRect();
   if (window.NativeBridge && typeof window.NativeBridge.switchCamera === 'function') {
     mediaMode = 'live-overlay';
     window.NativeBridge.switchCamera(webFacingMode);
+    setTimeout(syncCanvasCameraRect, 120);
     return;
   }
   startWebCameraIfNeeded();
@@ -388,8 +407,7 @@ mapScale.addEventListener('input', () => {
 mapOpacity.addEventListener('input', () => {
   mapOpacityVal.textContent = `${mapOpacity.value}%`;
 });
-
-// === BAGIAN 3: RENDER OVERLAY MEPET POJOK, SIMPAN FOTO & PROSES VIDEO ===
+  // === BAGIAN 3: RENDER OVERLAY MEPET POJOK, SIMPAN FOTO & PROSES VIDEO ===
 function calcPosXY(pos, itemW, itemH, canvasW, canvasH, pad) {
   let x = pad;
   let y = pad;
@@ -460,20 +478,19 @@ function renderLoop() {
   canvas.height = LOCKED_HEIGHT;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-  ctx.fillStyle = '#1e293b';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-  if (
-    (mediaMode === 'gallery-video' || mediaMode === 'web-camera') &&
-    sourceVideo.videoWidth &&
-    sourceVideo.videoHeight
-  ) {
+  if (mediaMode === 'live-overlay') {
+    syncCanvasCameraRect();
+  } else if (mediaMode === 'gallery-video' && sourceVideo.videoWidth && sourceVideo.videoHeight) {
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.save();
     ctx.globalAlpha = 1;
     ctx.filter = lampOn ? 'brightness(1.65) contrast(1.12)' : 'none';
     drawMediaCover(sourceVideo, sourceVideo.videoWidth, sourceVideo.videoHeight);
     ctx.restore();
   } else if (mediaMode === 'gallery-image' && sourceImage.naturalWidth && sourceImage.naturalHeight) {
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.save();
     ctx.globalAlpha = 1;
     ctx.filter = lampOn ? 'brightness(1.65) contrast(1.12)' : 'none';
@@ -734,3 +751,4 @@ function stopVideoProcessing() {
 }
 
 init();
+  
