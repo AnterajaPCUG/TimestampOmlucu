@@ -1,14 +1,12 @@
-ipackage com.timestamp.pro
+package com.timestamp.pro
 
 import android.Manifest
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.net.Uri
@@ -238,7 +236,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-        private fun showLicenseDialog(deviceId: String, currentKey: String) {
+    private fun showLicenseDialog(deviceId: String, currentKey: String) {
         val dialogView = layoutInflater.inflate(R.layout.dialog_license, null)
         val deviceIdLabel = dialogView.findViewById<TextView>(R.id.tvDeviceIdInfo)
         val licenseKeyField = dialogView.findViewById<EditText>(R.id.etLicenseKey)
@@ -286,7 +284,6 @@ class MainActivity : AppCompatActivity() {
 
         dialog.show()
     }
-
 
     private fun ensurePermissionsAndCamera() {
         val needed = mutableListOf<String>()
