@@ -197,18 +197,24 @@ class MainActivity : AppCompatActivity() {
                     this@MainActivity.filePathCallback?.onReceiveValue(null)
                     this@MainActivity.filePathCallback = filePathCallback
 
-                    val intent = try {
-                        fileChooserParams?.createIntent()
-                    } catch (_: Exception) {
-                        null
-                    } ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                    val pickIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
                         type = "*/*"
                         putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
                     }
 
+                    val docIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                        putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
+                    }
+
+                    val chooserIntent = Intent.createChooser(pickIntent, "Pilih Foto/Video").apply {
+                        putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(docIntent))
+                    }
+
                     return try {
-                        webFileChooserLauncher.launch(Intent.createChooser(intent, "Pilih Foto/Video"))
+                        webFileChooserLauncher.launch(chooserIntent)
                         true
                     } catch (ex: Exception) {
                         Log.e("MainActivity", "Gagal membuka file chooser", ex)
