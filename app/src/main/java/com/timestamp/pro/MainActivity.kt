@@ -1,4 +1,4 @@
-package com.timestamp.pro
+ipackage com.timestamp.pro
 
 import android.Manifest
 import android.content.Context
@@ -238,14 +238,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showLicenseDialog(deviceId: String, currentKey: String) {
+        private fun showLicenseDialog(deviceId: String, currentKey: String) {
         val dialogView = layoutInflater.inflate(R.layout.dialog_license, null)
-        val deviceIdLabel = dialogView.findViewById<TextView>(R.id.tvDeviceId)
+        val deviceIdLabel = dialogView.findViewById<TextView>(R.id.tvDeviceIdInfo)
         val licenseKeyField = dialogView.findViewById<EditText>(R.id.etLicenseKey)
-        val activateBtn = dialogView.findViewById<Button>(R.id.btnActivate)
+        val licenseStatusLabel = dialogView.findViewById<TextView>(R.id.tvLicenseStatus)
+        val activateBtn = dialogView.findViewById<Button>(R.id.btnVerifyLicense)
 
-        deviceIdLabel?.text = "ID Perangkat: $deviceId"
+        deviceIdLabel?.text = "Device ID: $deviceId"
         licenseKeyField?.setText(currentKey)
+        licenseStatusLabel?.text = ""
 
         val dialog = AlertDialog.Builder(this)
             .setTitle("Aktivasi Lisensi Aplikasi")
@@ -256,12 +258,13 @@ class MainActivity : AppCompatActivity() {
         activateBtn?.setOnClickListener {
             val inputKey = licenseKeyField?.text?.toString()?.trim().orEmpty()
             if (inputKey.isEmpty()) {
-                licenseKeyField?.error = "Masukkan kode lisensi terlebih dahulu"
+                licenseStatusLabel?.text = "Masukkan kode lisensi terlebih dahulu"
                 return@setOnClickListener
             }
 
             activateBtn.isEnabled = false
             activateBtn.text = "Memeriksa..."
+            licenseStatusLabel?.text = ""
 
             runLicenseVerification(inputKey) { valid: Boolean, message: String ->
                 runOnUiThread {
@@ -274,7 +277,7 @@ class MainActivity : AppCompatActivity() {
                         Toast.makeText(this, "Lisensi aktif", Toast.LENGTH_SHORT).show()
                         ensurePermissionsAndCamera()
                     } else {
-                        licenseKeyField?.error = message
+                        licenseStatusLabel?.text = message
                         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
                     }
                 }
@@ -283,6 +286,7 @@ class MainActivity : AppCompatActivity() {
 
         dialog.show()
     }
+
 
     private fun ensurePermissionsAndCamera() {
         val needed = mutableListOf<String>()
