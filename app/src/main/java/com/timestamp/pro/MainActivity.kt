@@ -129,7 +129,7 @@ class MainActivity : AppCompatActivity() {
         setupWebView()
         checkLicenseAndStart()
     }
-        private fun createLicenseManager(): LicenseManager {
+    private fun createLicenseManager(): LicenseManager {
         return try {
             val ctor = LicenseManager::class.java.getConstructor(Context::class.java)
             ctor.newInstance(this)
@@ -239,12 +239,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun showLicenseDialog(deviceId: String, currentKey: String) {
         val dialogView = layoutInflater.inflate(R.layout.dialog_license, null)
-        val deviceIdView = dialogView.findViewById<TextView>(R.id.tvDeviceId)
-        val licenseKeyInput = dialogView.findViewById<EditText>(R.id.etLicenseKey)
-        val activateButton = dialogView.findViewById<Button>(R.id.btnActivate)
+        val deviceIdLabel = dialogView.findViewById<TextView>(R.id.tvDeviceId)
+        val licenseKeyField = dialogView.findViewById<EditText>(R.id.etLicenseKey)
+        val activateBtn = dialogView.findViewById<Button>(R.id.btnActivate)
 
-        deviceIdView?.text = "ID Perangkat: $deviceId"
-        licenseKeyInput?.setText(currentKey)
+        deviceIdLabel?.text = "ID Perangkat: $deviceId"
+        licenseKeyField?.setText(currentKey)
 
         val dialog = AlertDialog.Builder(this)
             .setTitle("Aktivasi Lisensi Aplikasi")
@@ -252,20 +252,20 @@ class MainActivity : AppCompatActivity() {
             .setCancelable(false)
             .create()
 
-        activateButton?.setOnClickListener {
-            val inputKey = licenseKeyInput?.text?.toString()?.trim().orEmpty()
+        activateBtn?.setOnClickListener {
+            val inputKey = licenseKeyField?.text?.toString()?.trim().orEmpty()
             if (inputKey.isEmpty()) {
-                licenseKeyInput?.error = "Masukkan kode lisensi terlebih dahulu"
+                licenseKeyField?.error = "Masukkan kode lisensi terlebih dahulu"
                 return@setOnClickListener
             }
 
-            activateButton.isEnabled = false
-            activateButton.text = "Memeriksa..."
+            activateBtn.isEnabled = false
+            activateBtn.text = "Memeriksa..."
 
             runLicenseVerification(inputKey) { valid: Boolean, message: String ->
                 runOnUiThread {
-                    activateButton.isEnabled = true
-                    activateButton.text = "Aktifkan"
+                    activateBtn.isEnabled = true
+                    activateBtn.text = "Aktifkan"
                     if (valid) {
                         storeLicenseKey(inputKey)
                         isLicenseVerified = true
@@ -273,7 +273,7 @@ class MainActivity : AppCompatActivity() {
                         Toast.makeText(this, "Lisensi aktif", Toast.LENGTH_SHORT).show()
                         ensurePermissionsAndCamera()
                     } else {
-                        licenseKeyInput?.error = message
+                        licenseKeyField?.error = message
                         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
                     }
                 }
