@@ -250,9 +250,9 @@ function stopWebCamera() {
   sourceVideo.srcObject = null;
 }
 
-window.onNativeMediaPicked = function (url) {
+window.onNativeMediaPicked = function (url, label) {
   if (!url) return;
-  loadMediaUrl(url, 'Hasil Kamera');
+  loadMediaUrl(url, label || 'Hasil Kamera');
 };
 
 function loadMediaUrl(url, labelName) {
@@ -299,32 +299,32 @@ function loadMediaUrl(url, labelName) {
 async function openCameraView() {
   stopWebCamera();
 
+  if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+    try {
+      webCamStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: webFacingMode } },
+        audio: false
+      });
+      sourceVideo.srcObject = webCamStream;
+      sourceVideo.muted = true;
+      sourceVideo.playsInline = true;
+      await sourceVideo.play();
+      mediaMode = 'web-camera';
+      statusText.textContent =
+        webFacingMode === 'user' ? 'Kamera depan aktif di kotak.' : 'Kamera belakang aktif di kotak.';
+      return;
+    } catch (_) {
+      // Fallback ke kamera sistem jika getUserMedia tidak tersedia di WebView
+    }
+  }
+
   if (window.NativeBridge && typeof window.NativeBridge.openCamera === 'function') {
     statusText.textContent = 'Membuka kamera...';
     window.NativeBridge.openCamera(webFacingMode);
     return;
   }
 
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    statusText.textContent = 'Kamera tidak tersedia. Gunakan "Pilih Foto/Video Galeri".';
-    return;
-  }
-
-  try {
-    webCamStream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: webFacingMode } },
-      audio: false
-    });
-    sourceVideo.srcObject = webCamStream;
-    sourceVideo.muted = true;
-    sourceVideo.playsInline = true;
-    await sourceVideo.play();
-    mediaMode = 'web-camera';
-    statusText.textContent =
-      webFacingMode === 'user' ? 'Kamera depan aktif.' : 'Kamera belakang aktif.';
-  } catch (err) {
-    statusText.textContent = `Gagal membuka kamera (${err.name || 'izin/hardware'}).`;
-  }
+  statusText.textContent = 'Kamera tidak tersedia. Gunakan "Pilih Foto/Video Galeri".';
 }
 
 document.getElementById('btnStartCam').addEventListener('click', () => {
@@ -417,7 +417,7 @@ mapScale.addEventListener('input', () => {
 mapOpacity.addEventListener('input', () => {
   mapOpacityVal.textContent = `${mapOpacity.value}%`;
 });
-      // === BAGIAN 3: RENDER OVERLAY MEPET POJOK, SIMPAN FOTO & PROSES VIDEO ===
+    // === BAGIAN 3: RENDER OVERLAY MEPET POJOK, SIMPAN FOTO & PROSES VIDEO ===
 function calcPosXY(pos, itemW, itemH, canvasW, canvasH, pad) {
   let x = pad;
   let y = pad;
@@ -753,4 +753,3 @@ function stopVideoProcessing() {
 }
 
 init();
-  
