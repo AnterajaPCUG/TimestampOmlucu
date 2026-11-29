@@ -9,6 +9,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.Cursor
 import android.graphics.Color
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -59,16 +61,20 @@ class MainActivity : AppCompatActivity() {
     private val keyLicenseCode = "saved_license_key"
 
     // Isi dengan URL Web App Google Apps Script kamu jika ingin verifikasi online ke Spreadsheet
-    private val licenseScriptUrl = "MASUKKAN_URL_WEB_APP_APPS_SCRIPT_KAMU_DI_SINI"
+    private val licenseScriptUrl = "‎https://script.google.com/macros/s/AKfycbyqmOzIRRSeLvlztUfR1ZILmSfJZ4gf8rvf9kGJPfP2DPzCwfNl-EtuhdOA18HRsYidTg/exec"
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
         val cameraGranted = result[Manifest.permission.CAMERA] == true
-        if (cameraGranted) {
-            notifyWebStatus("Izin kamera aktif. Silakan klik Buka Kamera atau pilih dari Galeri.")
-        } else {
-            notifyWebStatus("Izin kamera belum diberikan. Kamu tetap bisa pilih foto/video dari galeri.")
+        val audioGranted = result[Manifest.permission.RECORD_AUDIO] == true
+        when {
+            cameraGranted && audioGranted ->
+                notifyWebStatus("Izin kamera & mikrofon aktif.")
+            cameraGranted ->
+                notifyWebStatus("Izin kamera aktif. Aktifkan izin mikrofon agar rekaman bersuara.")
+            else ->
+                notifyWebStatus("Izin kamera belum diberikan. Kamu tetap bisa pilih media dari galeri.")
         }
     }
 
@@ -512,6 +518,26 @@ class MainActivity : AppCompatActivity() {
         fun saveMediaToGallery(base64Data: String, filename: String, isVideo: Boolean) {
             saveMediaBase64ToGallery(base64Data, filename, isVideo)
         }
+
+        @JavascriptInterface
+        fun setTorch(enabled: Boolean) {
+            runOnUiThread {
+                try {
+                    val cameraManager = getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+                    val cameraId = cameraManager?.cameraIdList?.firstOrNull { id ->
+                        val chars = cameraManager.getCameraCharacteristics(id)
+                        val facing = chars.get(CameraCharacteristics.LENS_FACING)
+                        val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                        facing == CameraCharacteristics.LENS_FACING_BACK && hasFlash
+                    }
+                    if (cameraId != null) {
+                        cameraManager.setTorchMode(cameraId, enabled)
+                    }
+                } catch (ex: Exception) {
+                    Log.w("MainActivity", "Gagal mengatur torch kamera", ex)
+                }
+            }
+        }
     }
 
     private fun getUniqueDeviceId(): String {
@@ -664,6 +690,11 @@ class MainActivity : AppCompatActivity() {
             != PackageManager.PERMISSION_GRANTED
         ) {
             needed.add(Manifest.permission.CAMERA)
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.RECORD_AUDIO)
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
             != PackageManager.PERMISSION_GRANTED
