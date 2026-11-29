@@ -3,6 +3,7 @@ package com.timestamp.pro
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -11,8 +12,10 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
+import android.util.Base64
 import android.util.Log
 import android.view.ViewGroup
 import android.webkit.GeolocationPermissions
@@ -228,8 +231,8 @@ class MainActivity : AppCompatActivity() {
 
         webView = WebView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
             )
             setBackgroundColor(Color.parseColor("#0B1120"))
             settings.apply {
@@ -316,6 +319,98 @@ class MainActivity : AppCompatActivity() {
         rootContainer.addView(webView)
 
         setContentView(rootContainer)
+    }
+
+    private fun saveMediaBase64ToGallery(base64Data: String, filename: String, isVideo: Boolean) {
+        executor.execute {
+            try {
+                val cleanBase64 = if (base64Data.contains(",")) {
+                    base64Data.substringAfter(",")
+                } else {
+                    base64Data
+                }
+                val bytes = Base64.decode(cleanBase64, Base64.DEFAULT)
+                if (bytes.isEmpty()) {
+                    notifyWebStatus("Gagal menyimpan: data file kosong.")
+                    return@execute
+                }
+
+                val safeName = if (filename.isBlank()) {
+                    if (isVideo) "Timestamp_Video_${System.currentTimeMillis()}.mp4"
+                    else "Timestamp_Foto_${System.currentTimeMillis()}.jpg"
+                } else {
+                    filename
+                }
+
+                val mimeType = if (isVideo) {
+                    if (safeName.lowercase(Locale.ROOT).endsWith(".webm")) "video/webm" else "video/mp4"
+                } else {
+                    if (safeName.lowercase(Locale.ROOT).endsWith(".png")) "image/png" else "image/jpeg"
+                }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val collection = if (isVideo) {
+                        MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                    } else {
+                        MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                    }
+
+                    val relDir = if (isVideo) {
+                        "${Environment.DIRECTORY_MOVIES}/TimestampCamera"
+                    } else {
+                        "${Environment.DIRECTORY_PICTURES}/TimestampCamera"
+                    }
+
+                    val values = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, relDir)
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+
+                    val itemUri = contentResolver.insert(collection, values)
+                    if (itemUri != null) {
+                        contentResolver.openOutputStream(itemUri)?.use { out ->
+                            out.write(bytes)
+                            out.flush()
+                        }
+                        values.clear()
+                        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                        contentResolver.update(itemUri, values, null, null)
+
+                        runOnUiThread {
+                            Toast.makeText(this, "Tersimpan ke Galeri: $safeName", Toast.LENGTH_SHORT).show()
+                            notifyWebStatus("Tersimpan ke Galeri: $safeName")
+                        }
+                    } else {
+                        notifyWebStatus("Gagal membuat entri Galeri.")
+                    }
+                } else {
+                    val baseDir = if (isVideo) {
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+                    } else {
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+                    }
+                    val targetDir = File(baseDir, "TimestampCamera").apply { mkdirs() }
+                    val outFile = File(targetDir, safeName)
+                    FileOutputStream(outFile).use { fos ->
+                        fos.write(bytes)
+                        fos.flush()
+                    }
+                    sendBroadcast(Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, Uri.fromFile(outFile)))
+
+                    runOnUiThread {
+                        Toast.makeText(this, "Tersimpan ke Galeri: $safeName", Toast.LENGTH_SHORT).show()
+                        notifyWebStatus("Tersimpan ke Galeri: $safeName")
+                    }
+                }
+            } catch (ex: Exception) {
+                Log.e("MainActivity", "Gagal menyimpan media ke Galeri", ex)
+                runOnUiThread {
+                    notifyWebStatus("Gagal menyimpan ke Galeri: ${ex.message ?: "error"}")
+                }
+            }
+        }
     }
 
     private fun launchSystemCamera(isVideo: Boolean) {
@@ -411,6 +506,11 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 launchSystemCamera(isVideo = true)
             }
+        }
+
+        @JavascriptInterface
+        fun saveMediaToGallery(base64Data: String, filename: String, isVideo: Boolean) {
+            saveMediaBase64ToGallery(base64Data, filename, isVideo)
         }
     }
 
@@ -581,10 +681,17 @@ class MainActivity : AppCompatActivity() {
             ) {
                 needed.add(Manifest.permission.READ_MEDIA_VIDEO)
             }
-        } else if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            needed.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+        } else {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                needed.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                needed.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            }
         }
 
         if (needed.isNotEmpty()) {
