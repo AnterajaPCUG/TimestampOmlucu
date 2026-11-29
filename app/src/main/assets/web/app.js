@@ -417,7 +417,7 @@ mapScale.addEventListener('input', () => {
 mapOpacity.addEventListener('input', () => {
   mapOpacityVal.textContent = `${mapOpacity.value}%`;
 });
-    // === BAGIAN 3: RENDER OVERLAY MEPET POJOK, SIMPAN FOTO & PROSES VIDEO ===
+// === BAGIAN 3: RENDER OVERLAY MEPET POJOK, SIMPAN FOTO & PROSES VIDEO ===
 function calcPosXY(pos, itemW, itemH, canvasW, canvasH, pad) {
   let x = pad;
   let y = pad;
@@ -613,6 +613,23 @@ function drawOverlays() {
 }
 
 function triggerFileDownload(blob, filename, labelText) {
+  const isVideo = /\.(mp4|webm|3gp|mkv|mov)$/i.test(filename || '');
+
+  if (window.NativeBridge && typeof window.NativeBridge.saveMediaToGallery === 'function') {
+    statusText.textContent = `Menyimpan ${filename} ke Galeri...`;
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      try {
+        const resultStr = String(reader.result || '');
+        window.NativeBridge.saveMediaToGallery(resultStr, filename, isVideo);
+      } catch (err) {
+        statusText.textContent = 'Gagal mengirim file ke Galeri: ' + err.message;
+      }
+    };
+    reader.readAsDataURL(blob);
+    return;
+  }
+
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
