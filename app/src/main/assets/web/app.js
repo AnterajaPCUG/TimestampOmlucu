@@ -43,8 +43,9 @@ let cameraActive = false;
 let galleryActive = false;
 let galleryMediaType = null; // 'image' | 'video' | null
 let isSwitchingCamera = false;
+let switchRequestId = 0;
 
-// Buffer frame terakhir agar transisi kamera depan/belakang tetap bersambung
+// Buffer frame terakhir agar ganti kamera depan/belakang tetap bersambung
 const transitionFrameCanvas = document.createElement('canvas');
 transitionFrameCanvas.width = LOCKED_WIDTH;
 transitionFrameCanvas.height = LOCKED_HEIGHT;
@@ -200,7 +201,7 @@ document.getElementById('btnFetchAddress').addEventListener('click', async () =>
     statusText.textContent = 'Gagal memuat alamat otomatis (cek koneksi internet).';
   }
 });
-// === BAGIAN 2: KAMERA DI DALAM KOTAK, BALIK KAMERA BERSAMBUNG & ON/OFF GALERI ===
+// === BAGIAN 2: GANTI KAMERA MULUS, LAMPU FLASH & ON/OFF GALERI ===
 const btnStartCam = document.getElementById('btnStartCam');
 const galleryInputEl = document.getElementById('galleryInput');
 const sourceControlsEl = document.querySelector('.source-controls');
@@ -261,6 +262,10 @@ function captureCurrentMediaToTransitionBuffer() {
       dh
     );
     hasTransitionFrame = true;
+  } else if (canvas.width && canvas.height) {
+    transitionFrameCtx.clearRect(0, 0, LOCKED_WIDTH, LOCKED_HEIGHT);
+    transitionFrameCtx.drawImage(canvas, 0, 0, LOCKED_WIDTH, LOCKED_HEIGHT);
+    hasTransitionFrame = true;
   }
 }
 
@@ -294,6 +299,29 @@ document.getElementById('btnRefreshMap').addEventListener('click', () => {
   loadMapTile(gpsState.lat, gpsState.lng);
 });
 
+async function applyHardwareTorch(enable) {
+  const wantTorch = Boolean(enable) && webFacingMode === 'environment';
+  if (webCamStream) {
+    const tracks = webCamStream.getVideoTracks();
+    for (const track of tracks) {
+      if (typeof track.applyConstraints === 'function') {
+        try {
+          await track.applyConstraints({ advanced: [{ torch: wantTorch }] });
+        } catch (_) {
+          try {
+            await track.applyConstraints({ torch: wantTorch });
+          } catch (_) {}
+        }
+      }
+    }
+  }
+  if (window.NativeBridge && typeof window.NativeBridge.setTorch === 'function') {
+    try {
+      window.NativeBridge.setTorch(wantTorch);
+    } catch (_) {}
+  }
+}
+
 function syncLampButtonUI() {
   if (lampOn) {
     btnTorch.textContent = '⚡ Lampu: ON';
@@ -306,12 +334,13 @@ function syncLampButtonUI() {
   }
 }
 
-btnTorch.addEventListener('click', () => {
+btnTorch.addEventListener('click', async () => {
   lampOn = !lampOn;
   syncLampButtonUI();
+  await applyHardwareTorch(lampOn);
   statusText.textContent = lampOn
-    ? 'Lampu / mode terang gelap ON.'
-    : 'Lampu / mode terang gelap OFF.';
+    ? 'Lampu: ON.'
+    : 'Lampu: OFF.';
 });
 
 function stopStreamOnly(streamToStop) {
@@ -475,6 +504,7 @@ async function requestCameraStreamOnly(facingMode) {
 }
 
 async function openCameraView(isSwitch = false, prevFacingMode = webFacingMode) {
+  const reqId = ++switchRequestId;
   turnOffGallery();
 
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -485,16 +515,20 @@ async function openCameraView(isSwitch = false, prevFacingMode = webFacingMode) 
   if (isSwitch && cameraActive) {
     captureCurrentMediaToTransitionBuffer();
     isSwitchingCamera = true;
-    // Lepas stream lama sebelum buka kamera tujuan agar driver kamera HP tidak bentrok
     stopStreamOnly(webCamStream);
     webCamStream = null;
   }
 
   try {
     const nextStream = await requestCameraStreamOnly(webFacingMode);
-    await ensureMicStream();
+    if (reqId !== switchRequestId) {
+      stopStreamOnly(nextStream);
+      return;
+    }
 
+    await ensureMicStream();
     webCamStream = nextStream;
+
     sourceVideo.removeAttribute('src');
     sourceVideo.srcObject = nextStream;
     sourceVideo.muted = true;
@@ -511,18 +545,24 @@ async function openCameraView(isSwitch = false, prevFacingMode = webFacingMode) 
         resolve();
       };
       sourceVideo.addEventListener('loadeddata', onReady);
-      setTimeout(resolve, 250);
+      setTimeout(resolve, 180);
     });
+
+    if (reqId !== switchRequestId) return;
 
     isSwitchingCamera = false;
     hasTransitionFrame = false;
     cameraActive = true;
     mediaMode = 'web-camera';
     syncSourceButtonsUI();
+    if (lampOn) {
+      await applyHardwareTorch(true);
+    }
     statusText.textContent =
       webFacingMode === 'user' ? 'Kamera: ON (Depan).' : 'Kamera: ON (Belakang).';
   } catch (_) {
-    // Jika ganti arah gagal, kembalikan ke arah kamera sebelumnya agar tetap bersambung
+    if (reqId !== switchRequestId) return;
+
     if (isSwitch && prevFacingMode !== webFacingMode) {
       webFacingMode = prevFacingMode;
       try {
@@ -538,10 +578,6 @@ async function openCameraView(isSwitch = false, prevFacingMode = webFacingMode) 
         cameraActive = true;
         mediaMode = 'web-camera';
         syncSourceButtonsUI();
-        statusText.textContent =
-          webFacingMode === 'user'
-            ? 'Kamera depan tidak tersedia, tetap di Kamera Depan.'
-            : 'Kamera depan tidak tersedia, tetap di Kamera Belakang.';
         return;
       } catch (_) {}
     }
@@ -556,6 +592,7 @@ async function openCameraView(isSwitch = false, prevFacingMode = webFacingMode) 
 
 btnStartCam.addEventListener('click', () => {
   if (cameraActive) {
+    switchRequestId++;
     stopWebCamera(true);
     mediaMode = 'idle-box';
     statusText.textContent = 'Kamera: OFF.';
@@ -679,7 +716,7 @@ mapScale.addEventListener('input', () => {
 mapOpacity.addEventListener('input', () => {
   mapOpacityVal.textContent = `${mapOpacity.value}%`;
 });
-      // === BAGIAN 3: RENDER BERSAMBUNG, SIMPAN FOTO & PROSES VIDEO BERSUARA ===
+    // === BAGIAN 3: RENDER BERSAMBUNG, SIMPAN FOTO & PROSES VIDEO BERSUARA ===
 let audioCtxForRecord = null;
 let audioDestForRecord = null;
 let galleryAudioSourceNode = null;
@@ -758,7 +795,7 @@ function renderLoop() {
   if (isSwitchingCamera && hasTransitionFrame) {
     ctx.save();
     ctx.globalAlpha = 1;
-    ctx.filter = lampOn ? 'brightness(1.65) contrast(1.12)' : 'none';
+    ctx.filter = lampOn ? 'brightness(1.85) contrast(1.15)' : 'none';
     ctx.drawImage(transitionFrameCanvas, 0, 0, canvas.width, canvas.height);
     ctx.restore();
   } else {
@@ -776,7 +813,7 @@ function renderLoop() {
   ) {
     ctx.save();
     ctx.globalAlpha = 1;
-    ctx.filter = lampOn ? 'brightness(1.65) contrast(1.12)' : 'none';
+    ctx.filter = lampOn ? 'brightness(1.85) contrast(1.15)' : 'none';
     drawMediaCover(sourceVideo, sourceVideo.videoWidth, sourceVideo.videoHeight);
     ctx.restore();
   } else if (
@@ -789,7 +826,7 @@ function renderLoop() {
   ) {
     ctx.save();
     ctx.globalAlpha = 1;
-    ctx.filter = lampOn ? 'brightness(1.65) contrast(1.12)' : 'none';
+    ctx.filter = lampOn ? 'brightness(1.85) contrast(1.15)' : 'none';
     drawMediaCover(sourceVideo, sourceVideo.videoWidth, sourceVideo.videoHeight);
     ctx.restore();
   } else if (
@@ -801,7 +838,7 @@ function renderLoop() {
   ) {
     ctx.save();
     ctx.globalAlpha = 1;
-    ctx.filter = lampOn ? 'brightness(1.65) contrast(1.12)' : 'none';
+    ctx.filter = lampOn ? 'brightness(1.85) contrast(1.15)' : 'none';
     drawMediaCover(sourceImage, sourceImage.naturalWidth, sourceImage.naturalHeight);
     ctx.restore();
   }
@@ -971,8 +1008,8 @@ document.getElementById('btnCapturePhoto').addEventListener('click', () => {
 
 function getSupportedVideoMimeType() {
   const candidates = [
-    'video/webm;codecs=vp9,opus',
     'video/webm;codecs=vp8,opus',
+    'video/webm;codecs=vp9,opus',
     'video/webm',
     'video/mp4'
   ];
@@ -985,7 +1022,7 @@ function getSupportedVideoMimeType() {
 
 async function attachAudioToCanvasStream(canvasStream) {
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
-  if (!AudioCtx) return;
+  if (!AudioCtx) return false;
 
   try {
     if (!audioCtxForRecord || audioCtxForRecord.state === 'closed') {
@@ -1026,7 +1063,10 @@ async function attachAudioToCanvasStream(canvasStream) {
         }
       });
     }
-  } catch (_) {}
+    return hasAudio;
+  } catch (_) {
+    return false;
+  }
 }
 
 function cleanupRecordingAudio() {
@@ -1053,7 +1093,7 @@ async function startVideoProcessing() {
     sourceVideo.muted = false;
     sourceVideo.play().catch(() => {});
   }
-  await attachAudioToCanvasStream(canvasStream);
+  const hasAudio = await attachAudioToCanvasStream(canvasStream);
 
   const mimeType = getSupportedVideoMimeType();
   recordedChunks = [];
@@ -1093,7 +1133,9 @@ async function startVideoProcessing() {
   processStartTime = Date.now();
   processTimer.classList.remove('hidden');
   document.getElementById('btnProcessVideo').textContent = 'Selesai & Unduh';
-  statusText.textContent = 'Sedang memproses video + suara ber-timestamp...';
+  statusText.textContent = hasAudio
+    ? 'Sedang memproses video + suara mikrofon...'
+    : 'Sedang memproses video (izin mikrofon belum aktif)...';
 
   processInterval = setInterval(() => {
     const sec = Math.floor((Date.now() - processStartTime) / 1000);
@@ -1112,3 +1154,4 @@ function stopVideoProcessing() {
 }
 
 init();
+  
