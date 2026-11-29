@@ -200,7 +200,7 @@ document.getElementById('btnFetchAddress').addEventListener('click', async () =>
     statusText.textContent = 'Gagal memuat alamat otomatis (cek koneksi internet).';
   }
 });
-// === BAGIAN 2: KAMERA DI DALAM KOTAK, TRANSISI BERSAMBUNG & ON/OFF GALERI ===
+// === BAGIAN 2: KAMERA DI DALAM KOTAK, BALIK KAMERA BERSAMBUNG & ON/OFF GALERI ===
 const btnStartCam = document.getElementById('btnStartCam');
 const galleryInputEl = document.getElementById('galleryInput');
 const sourceControlsEl = document.querySelector('.source-controls');
@@ -429,12 +429,42 @@ async function ensureMicStream() {
   }
 }
 
+async function findMatchingDeviceId(facingMode) {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return null;
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const cams = devices.filter((d) => d.kind === 'videoinput');
+    if (cams.length === 0) return null;
+
+    const isFront = facingMode === 'user';
+    const matched = cams.find((d) => {
+      const lbl = (d.label || '').toLowerCase();
+      return isFront
+        ? lbl.includes('front') || lbl.includes('depan') || lbl.includes('user') || lbl.includes('0')
+        : lbl.includes('back') || lbl.includes('belakang') || lbl.includes('rear') || lbl.includes('environment') || lbl.includes('1');
+    });
+
+    if (matched && matched.deviceId) return matched.deviceId;
+    if (cams.length > 1) {
+      return isFront ? cams[cams.length - 1].deviceId : cams[0].deviceId;
+    }
+    return cams[0].deviceId || null;
+  } catch (_) {
+    return null;
+  }
+}
+
 async function requestCameraStreamOnly(facingMode) {
   const attempts = [
-    { video: { facingMode: { exact: facingMode } }, audio: false },
     { video: { facingMode: { ideal: facingMode } }, audio: false },
-    { video: true, audio: false }
+    { video: { facingMode: { exact: facingMode } }, audio: false }
   ];
+
+  const deviceId = await findMatchingDeviceId(facingMode);
+  if (deviceId) {
+    attempts.push({ video: { deviceId: { exact: deviceId } }, audio: false });
+  }
+  attempts.push({ video: true, audio: false });
 
   for (const constraints of attempts) {
     try {
@@ -444,7 +474,7 @@ async function requestCameraStreamOnly(facingMode) {
   throw new Error('Kamera tidak dapat diakses di WebView');
 }
 
-async function openCameraView(isSwitch = false) {
+async function openCameraView(isSwitch = false, prevFacingMode = webFacingMode) {
   turnOffGallery();
 
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -455,22 +485,22 @@ async function openCameraView(isSwitch = false) {
   if (isSwitch && cameraActive) {
     captureCurrentMediaToTransitionBuffer();
     isSwitchingCamera = true;
+    // Lepas stream lama sebelum buka kamera tujuan agar driver kamera HP tidak bentrok
+    stopStreamOnly(webCamStream);
+    webCamStream = null;
   }
 
   try {
     const nextStream = await requestCameraStreamOnly(webFacingMode);
     await ensureMicStream();
 
-    const previousStream = webCamStream;
     webCamStream = nextStream;
-
     sourceVideo.removeAttribute('src');
     sourceVideo.srcObject = nextStream;
     sourceVideo.muted = true;
     sourceVideo.playsInline = true;
     await sourceVideo.play();
 
-    // Tunggu sampai frame video baru benar-benar punya dimensi sebelum melepas frame transisi
     await new Promise((resolve) => {
       if (sourceVideo.videoWidth > 0 && sourceVideo.videoHeight > 0) {
         resolve();
@@ -481,12 +511,8 @@ async function openCameraView(isSwitch = false) {
         resolve();
       };
       sourceVideo.addEventListener('loadeddata', onReady);
-      setTimeout(resolve, 350);
+      setTimeout(resolve, 250);
     });
-
-    if (previousStream && previousStream !== nextStream) {
-      stopStreamOnly(previousStream);
-    }
 
     isSwitchingCamera = false;
     hasTransitionFrame = false;
@@ -495,12 +521,36 @@ async function openCameraView(isSwitch = false) {
     syncSourceButtonsUI();
     statusText.textContent =
       webFacingMode === 'user' ? 'Kamera: ON (Depan).' : 'Kamera: ON (Belakang).';
-  } catch (err) {
+  } catch (_) {
+    // Jika ganti arah gagal, kembalikan ke arah kamera sebelumnya agar tetap bersambung
+    if (isSwitch && prevFacingMode !== webFacingMode) {
+      webFacingMode = prevFacingMode;
+      try {
+        const fallbackStream = await requestCameraStreamOnly(webFacingMode);
+        webCamStream = fallbackStream;
+        sourceVideo.removeAttribute('src');
+        sourceVideo.srcObject = fallbackStream;
+        sourceVideo.muted = true;
+        sourceVideo.playsInline = true;
+        await sourceVideo.play();
+        isSwitchingCamera = false;
+        hasTransitionFrame = false;
+        cameraActive = true;
+        mediaMode = 'web-camera';
+        syncSourceButtonsUI();
+        statusText.textContent =
+          webFacingMode === 'user'
+            ? 'Kamera depan tidak tersedia, tetap di Kamera Depan.'
+            : 'Kamera depan tidak tersedia, tetap di Kamera Belakang.';
+        return;
+      } catch (_) {}
+    }
+
     isSwitchingCamera = false;
     hasTransitionFrame = false;
     cameraActive = false;
     syncSourceButtonsUI();
-    statusText.textContent = `Gagal membuka kamera di kotak: ${err.message || 'izin kamera'}`;
+    statusText.textContent = 'Kamera: OFF.';
   }
 }
 
@@ -510,7 +560,7 @@ btnStartCam.addEventListener('click', () => {
     mediaMode = 'idle-box';
     statusText.textContent = 'Kamera: OFF.';
   } else {
-    openCameraView(false);
+    openCameraView(false, webFacingMode);
   }
 });
 
@@ -526,8 +576,13 @@ btnToggleGallery.addEventListener('click', () => {
 });
 
 document.getElementById('btnSwitchCam').addEventListener('click', () => {
+  const prevFacing = webFacingMode;
   webFacingMode = webFacingMode === 'environment' ? 'user' : 'environment';
-  openCameraView(true);
+  if (!cameraActive) {
+    openCameraView(false, prevFacing);
+    return;
+  }
+  openCameraView(true, prevFacing);
 });
 
 galleryInputEl.addEventListener('change', (e) => {
@@ -624,7 +679,7 @@ mapScale.addEventListener('input', () => {
 mapOpacity.addEventListener('input', () => {
   mapOpacityVal.textContent = `${mapOpacity.value}%`;
 });
-// === BAGIAN 3: RENDER BERSAMBUNG, SIMPAN FOTO & PROSES VIDEO BERSUARA ===
+      // === BAGIAN 3: RENDER BERSAMBUNG, SIMPAN FOTO & PROSES VIDEO BERSUARA ===
 let audioCtxForRecord = null;
 let audioDestForRecord = null;
 let galleryAudioSourceNode = null;
@@ -1057,4 +1112,3 @@ function stopVideoProcessing() {
 }
 
 init();
-  
