@@ -201,7 +201,7 @@ document.getElementById('btnFetchAddress').addEventListener('click', async () =>
     statusText.textContent = 'Gagal memuat alamat otomatis (cek koneksi internet).';
   }
 });
-// === BAGIAN 2: GANTI KAMERA MULUS, LAMPU FLASH & ON/OFF GALERI ===
+// === BAGIAN 2: GANTI KAMERA CEPAT, KUNCI MODE KAMERA/GALERI & LAMPU ===
 const btnStartCam = document.getElementById('btnStartCam');
 const galleryInputEl = document.getElementById('galleryInput');
 const sourceControlsEl = document.querySelector('.source-controls');
@@ -338,9 +338,7 @@ btnTorch.addEventListener('click', async () => {
   lampOn = !lampOn;
   syncLampButtonUI();
   await applyHardwareTorch(lampOn);
-  statusText.textContent = lampOn
-    ? 'Lampu: ON.'
-    : 'Lampu: OFF.';
+  statusText.textContent = lampOn ? 'Lampu: ON.' : 'Lampu: OFF.';
 });
 
 function stopStreamOnly(streamToStop) {
@@ -369,16 +367,20 @@ function stopWebCamera(clearState = true) {
     if (mediaMode === 'web-camera') {
       sourceVideo.pause();
       sourceVideo.srcObject = null;
-      mediaMode = galleryActive && galleryMediaType === 'video' ? 'gallery-video' : 'idle-box';
+      mediaMode = galleryActive ? (galleryMediaType === 'video' ? 'gallery-video' : 'gallery-image') : 'idle-box';
     }
     syncSourceButtonsUI();
   }
 }
 
-function turnOffGallery() {
+function turnOffGallery(clearMediaSource = false) {
   galleryActive = false;
   if (galleryMediaType === 'video') {
     sourceVideo.pause();
+    if (clearMediaSource) {
+      sourceVideo.removeAttribute('src');
+      sourceVideo.load();
+    }
   }
   if (!cameraActive) {
     mediaMode = 'idle-box';
@@ -390,6 +392,7 @@ function activateGalleryMedia() {
   stopWebCamera(true);
   if (galleryMediaType === 'video' && sourceVideo.src) {
     galleryActive = true;
+    cameraActive = false;
     mediaMode = 'gallery-video';
     sourceVideo.muted = false;
     sourceVideo.play().catch(() => {});
@@ -399,6 +402,7 @@ function activateGalleryMedia() {
   }
   if (galleryMediaType === 'image' && sourceImage.src) {
     galleryActive = true;
+    cameraActive = false;
     mediaMode = 'gallery-image';
     syncSourceButtonsUI();
     statusText.textContent = 'Galeri: ON (Foto aktif).';
@@ -428,6 +432,7 @@ function loadMediaUrl(url, labelName) {
     sourceVideo.onloadedmetadata = () => {
       galleryMediaType = 'video';
       galleryActive = true;
+      cameraActive = false;
       mediaMode = 'gallery-video';
       syncSourceButtonsUI();
       sourceVideo.play().catch(() => {});
@@ -439,6 +444,7 @@ function loadMediaUrl(url, labelName) {
     sourceImage.onload = () => {
       galleryMediaType = 'image';
       galleryActive = true;
+      cameraActive = false;
       mediaMode = 'gallery-image';
       syncSourceButtonsUI();
       statusText.textContent = `Galeri: ON — Foto dimuat: ${labelName}.`;
@@ -448,52 +454,32 @@ function loadMediaUrl(url, labelName) {
 }
 
 async function ensureMicStream() {
-  if (micStream && micStream.active) return micStream;
+  if (micStream && micStream.active && micStream.getAudioTracks().some((t) => t.readyState === 'live')) {
+    return micStream;
+  }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return null;
   try {
-    micStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true },
+      video: false
+    });
     return micStream;
   } catch (_) {
-    return null;
-  }
-}
-
-async function findMatchingDeviceId(facingMode) {
-  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return null;
-  try {
-    const devices = await navigator.mediaDevices.enumerateDevices();
-    const cams = devices.filter((d) => d.kind === 'videoinput');
-    if (cams.length === 0) return null;
-
-    const isFront = facingMode === 'user';
-    const matched = cams.find((d) => {
-      const lbl = (d.label || '').toLowerCase();
-      return isFront
-        ? lbl.includes('front') || lbl.includes('depan') || lbl.includes('user') || lbl.includes('0')
-        : lbl.includes('back') || lbl.includes('belakang') || lbl.includes('rear') || lbl.includes('environment') || lbl.includes('1');
-    });
-
-    if (matched && matched.deviceId) return matched.deviceId;
-    if (cams.length > 1) {
-      return isFront ? cams[cams.length - 1].deviceId : cams[0].deviceId;
+    try {
+      micStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      return micStream;
+    } catch (__) {
+      return null;
     }
-    return cams[0].deviceId || null;
-  } catch (_) {
-    return null;
   }
 }
 
-async function requestCameraStreamOnly(facingMode) {
+async function requestCameraStreamFast(facingMode) {
   const attempts = [
     { video: { facingMode: { ideal: facingMode } }, audio: false },
-    { video: { facingMode: { exact: facingMode } }, audio: false }
+    { video: { facingMode: { exact: facingMode } }, audio: false },
+    { video: true, audio: false }
   ];
-
-  const deviceId = await findMatchingDeviceId(facingMode);
-  if (deviceId) {
-    attempts.push({ video: { deviceId: { exact: deviceId } }, audio: false });
-  }
-  attempts.push({ video: true, audio: false });
 
   for (const constraints of attempts) {
     try {
@@ -505,7 +491,11 @@ async function requestCameraStreamOnly(facingMode) {
 
 async function openCameraView(isSwitch = false, prevFacingMode = webFacingMode) {
   const reqId = ++switchRequestId;
-  turnOffGallery();
+  galleryActive = false;
+  if (mediaMode === 'gallery-video') {
+    sourceVideo.pause();
+  }
+  syncSourceButtonsUI();
 
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     statusText.textContent = 'Kamera tidak tersedia di perangkat ini.';
@@ -517,18 +507,20 @@ async function openCameraView(isSwitch = false, prevFacingMode = webFacingMode) 
     isSwitchingCamera = true;
     stopStreamOnly(webCamStream);
     webCamStream = null;
+  } else {
+    stopStreamOnly(webCamStream);
+    webCamStream = null;
   }
 
   try {
-    const nextStream = await requestCameraStreamOnly(webFacingMode);
+    const nextStream = await requestCameraStreamFast(webFacingMode);
     if (reqId !== switchRequestId) {
       stopStreamOnly(nextStream);
       return;
     }
 
-    await ensureMicStream();
     webCamStream = nextStream;
-
+    galleryActive = false;
     sourceVideo.removeAttribute('src');
     sourceVideo.srcObject = nextStream;
     sourceVideo.muted = true;
@@ -545,7 +537,7 @@ async function openCameraView(isSwitch = false, prevFacingMode = webFacingMode) 
         resolve();
       };
       sourceVideo.addEventListener('loadeddata', onReady);
-      setTimeout(resolve, 180);
+      setTimeout(resolve, 90);
     });
 
     if (reqId !== switchRequestId) return;
@@ -553,8 +545,10 @@ async function openCameraView(isSwitch = false, prevFacingMode = webFacingMode) 
     isSwitchingCamera = false;
     hasTransitionFrame = false;
     cameraActive = true;
+    galleryActive = false;
     mediaMode = 'web-camera';
     syncSourceButtonsUI();
+    ensureMicStream().catch(() => {});
     if (lampOn) {
       await applyHardwareTorch(true);
     }
@@ -566,7 +560,7 @@ async function openCameraView(isSwitch = false, prevFacingMode = webFacingMode) 
     if (isSwitch && prevFacingMode !== webFacingMode) {
       webFacingMode = prevFacingMode;
       try {
-        const fallbackStream = await requestCameraStreamOnly(webFacingMode);
+        const fallbackStream = await requestCameraStreamFast(webFacingMode);
         webCamStream = fallbackStream;
         sourceVideo.removeAttribute('src');
         sourceVideo.srcObject = fallbackStream;
@@ -576,6 +570,7 @@ async function openCameraView(isSwitch = false, prevFacingMode = webFacingMode) 
         isSwitchingCamera = false;
         hasTransitionFrame = false;
         cameraActive = true;
+        galleryActive = false;
         mediaMode = 'web-camera';
         syncSourceButtonsUI();
         return;
@@ -585,6 +580,8 @@ async function openCameraView(isSwitch = false, prevFacingMode = webFacingMode) 
     isSwitchingCamera = false;
     hasTransitionFrame = false;
     cameraActive = false;
+    galleryActive = false;
+    mediaMode = 'idle-box';
     syncSourceButtonsUI();
     statusText.textContent = 'Kamera: OFF.';
   }
@@ -603,7 +600,7 @@ btnStartCam.addEventListener('click', () => {
 
 btnToggleGallery.addEventListener('click', () => {
   if (galleryActive) {
-    turnOffGallery();
+    turnOffGallery(false);
     statusText.textContent = 'Galeri: OFF.';
   } else {
     if (!activateGalleryMedia()) {
@@ -626,7 +623,7 @@ galleryInputEl.addEventListener('change', (e) => {
   const file = e.target.files && e.target.files[0];
   if (!file) return;
 
-  turnOffGallery();
+  turnOffGallery(false);
   stopWebCamera(true);
 
   const lowerName = (file.name || '').toLowerCase();
@@ -645,6 +642,7 @@ galleryInputEl.addEventListener('change', (e) => {
     sourceImage.onload = () => {
       galleryMediaType = 'image';
       galleryActive = true;
+      cameraActive = false;
       mediaMode = 'gallery-image';
       syncSourceButtonsUI();
       statusText.textContent = `Galeri: ON — Foto galeri dimuat: ${file.name}.`;
@@ -658,6 +656,7 @@ galleryInputEl.addEventListener('change', (e) => {
     sourceVideo.onloadedmetadata = () => {
       galleryMediaType = 'video';
       galleryActive = true;
+      cameraActive = false;
       mediaMode = 'gallery-video';
       syncSourceButtonsUI();
       sourceVideo.play().catch(() => {});
@@ -716,7 +715,7 @@ mapScale.addEventListener('input', () => {
 mapOpacity.addEventListener('input', () => {
   mapOpacityVal.textContent = `${mapOpacity.value}%`;
 });
-    // === BAGIAN 3: RENDER BERSAMBUNG, SIMPAN FOTO & PROSES VIDEO BERSUARA ===
+                              // === BAGIAN 3: RENDER BERSAMBUNG, SIMPAN FOTO & PROSES VIDEO BERSUARA ===
 let audioCtxForRecord = null;
 let audioDestForRecord = null;
 let galleryAudioSourceNode = null;
@@ -1021,52 +1020,46 @@ function getSupportedVideoMimeType() {
 }
 
 async function attachAudioToCanvasStream(canvasStream) {
-  const AudioCtx = window.AudioContext || window.webkitAudioContext;
-  if (!AudioCtx) return false;
+  let hasAudio = false;
 
-  try {
-    if (!audioCtxForRecord || audioCtxForRecord.state === 'closed') {
-      audioCtxForRecord = new AudioCtx();
-      audioDestForRecord = audioCtxForRecord.createMediaStreamDestination();
-    }
-    if (audioCtxForRecord.state === 'suspended') {
-      await audioCtxForRecord.resume();
-    }
+  const activeMic = await ensureMicStream();
+  if (activeMic && activeMic.getAudioTracks().length > 0) {
+    activeMic.getAudioTracks().forEach((track) => {
+      if (track.readyState === 'live' && !canvasStream.getAudioTracks().some((t) => t.id === track.id)) {
+        canvasStream.addTrack(track);
+        hasAudio = true;
+      }
+    });
+  }
 
-    let hasAudio = false;
-
-    if (mediaMode === 'gallery-video' && sourceVideo.src) {
+  if (mediaMode === 'gallery-video' && sourceVideo.src) {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (AudioCtx) {
       try {
+        if (!audioCtxForRecord || audioCtxForRecord.state === 'closed') {
+          audioCtxForRecord = new AudioCtx();
+          audioDestForRecord = audioCtxForRecord.createMediaStreamDestination();
+        }
+        if (audioCtxForRecord.state === 'suspended') {
+          await audioCtxForRecord.resume();
+        }
         if (!galleryAudioSourceNode || connectedVideoEl !== sourceVideo) {
           galleryAudioSourceNode = audioCtxForRecord.createMediaElementSource(sourceVideo);
           galleryAudioSourceNode.connect(audioDestForRecord);
           galleryAudioSourceNode.connect(audioCtxForRecord.destination);
           connectedVideoEl = sourceVideo;
         }
-        hasAudio = true;
+        audioDestForRecord.stream.getAudioTracks().forEach((track) => {
+          if (!canvasStream.getAudioTracks().some((t) => t.id === track.id)) {
+            canvasStream.addTrack(track);
+            hasAudio = true;
+          }
+        });
       } catch (_) {}
     }
-
-    const activeMic = await ensureMicStream();
-    if (activeMic && activeMic.getAudioTracks().length > 0) {
-      try {
-        const micSrc = audioCtxForRecord.createMediaStreamSource(activeMic);
-        micSrc.connect(audioDestForRecord);
-        hasAudio = true;
-      } catch (_) {}
-    }
-
-    if (hasAudio && audioDestForRecord) {
-      audioDestForRecord.stream.getAudioTracks().forEach((track) => {
-        if (!canvasStream.getAudioTracks().some((t) => t.id === track.id)) {
-          canvasStream.addTrack(track);
-        }
-      });
-    }
-    return hasAudio;
-  } catch (_) {
-    return false;
   }
+
+  return hasAudio;
 }
 
 function cleanupRecordingAudio() {
@@ -1154,4 +1147,4 @@ function stopVideoProcessing() {
 }
 
 init();
-  
+    
