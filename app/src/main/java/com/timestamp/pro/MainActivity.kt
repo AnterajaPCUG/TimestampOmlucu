@@ -14,7 +14,6 @@ import android.os.Bundle
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
-import android.view.View
 import android.view.ViewGroup
 import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
@@ -33,6 +32,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -48,6 +49,7 @@ class MainActivity : AppCompatActivity() {
 
     private var isLicenseVerified: Boolean = false
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var directCameraCallback: ((Uri?) -> Unit)? = null
     private var chooserLaunchedAtMs: Long = 0L
 
     private val prefsName = "timestamp_license_prefs"
@@ -70,25 +72,30 @@ class MainActivity : AppCompatActivity() {
     private val webFileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        val cb = filePathCallback
+        val webCb = filePathCallback
+        val camCb = directCameraCallback
         filePathCallback = null
-        if (cb == null) return@registerForActivityResult
+        directCameraCallback = null
 
+        var pickedUri: Uri? = null
         if (result.resultCode == RESULT_OK) {
-            val resolvedUris = extractUrisFromResult(result.data)
-            if (resolvedUris.isNotEmpty()) {
-                cb.onReceiveValue(resolvedUris.toTypedArray())
-                return@registerForActivityResult
-            }
-
-            val latestMediaUri = findLatestMediaUriSince(chooserLaunchedAtMs)
-            if (latestMediaUri != null) {
-                cb.onReceiveValue(arrayOf(latestMediaUri))
-                return@registerForActivityResult
-            }
+            val resolved = extractUrisFromResult(result.data)
+            pickedUri = resolved.firstOrNull() ?: findLatestMediaUriSince(chooserLaunchedAtMs)
         }
 
-        cb.onReceiveValue(null)
+        val cachedUri = pickedUri?.let { copyUriToCacheFile(it) } ?: pickedUri
+
+        if (camCb != null) {
+            camCb.invoke(cachedUri)
+        }
+
+        if (webCb != null) {
+            if (cachedUri != null) {
+                webCb.onReceiveValue(arrayOf(cachedUri))
+            } else {
+                webCb.onReceiveValue(null)
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -106,6 +113,37 @@ class MainActivity : AppCompatActivity() {
             ensureBasicPermissions()
         } else {
             showLicenseDialog(deviceId, savedKey)
+        }
+    }
+
+    private fun copyUriToCacheFile(sourceUri: Uri): Uri {
+        return try {
+            val mime = contentResolver.getType(sourceUri).orEmpty().lowercase(Locale.ROOT)
+            val rawStr = sourceUri.toString().lowercase(Locale.ROOT)
+            val ext = when {
+                mime.contains("mp4") || rawStr.contains(".mp4") -> ".mp4"
+                mime.contains("3gp") || rawStr.contains(".3gp") -> ".3gp"
+                mime.contains("mkv") || rawStr.contains(".mkv") -> ".mkv"
+                mime.contains("webm") || rawStr.contains(".webm") -> ".webm"
+                mime.contains("video") -> ".mp4"
+                mime.contains("png") || rawStr.contains(".png") -> ".png"
+                mime.contains("webp") || rawStr.contains(".webp") -> ".webp"
+                else -> ".jpg"
+            }
+            val outFile = File(cacheDir, "picked_${System.currentTimeMillis()}$ext")
+            contentResolver.openInputStream(sourceUri)?.use { input ->
+                FileOutputStream(outFile).use { output ->
+                    input.copyTo(output)
+                }
+            }
+            if (outFile.exists() && outFile.length() > 0L) {
+                Uri.fromFile(outFile)
+            } else {
+                sourceUri
+            }
+        } catch (ex: Exception) {
+            Log.w("MainActivity", "Gagal menyalin URI ke cache, pakai URI asli", ex)
+            sourceUri
         }
     }
 
@@ -136,7 +174,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun findLatestMediaUriSince(sinceMs: Long): Uri? {
-        val cutoffSec = ((sinceMs - 5000L) / 1000L).coerceAtLeast(0L)
+        val cutoffSec = ((sinceMs - 10000L) / 1000L).coerceAtLeast(0L)
 
         val candidates = listOf(
             Pair(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, MediaStore.Images.Media._ID),
@@ -190,8 +228,8 @@ class MainActivity : AppCompatActivity() {
 
         webView = WebView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
             )
             setBackgroundColor(Color.parseColor("#0B1120"))
             settings.apply {
@@ -200,6 +238,8 @@ class MainActivity : AppCompatActivity() {
                 databaseEnabled = true
                 allowFileAccess = true
                 allowContentAccess = true
+                allowFileAccessFromFileURLs = true
+                allowUniversalAccessFromFileURLs = true
                 mediaPlaybackRequiresUserGesture = false
                 mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             }
@@ -291,12 +331,15 @@ class MainActivity : AppCompatActivity() {
         }
 
         this@MainActivity.filePathCallback?.onReceiveValue(null)
-        this@MainActivity.filePathCallback = ValueCallback { uris ->
-            if (uris != null && uris.isNotEmpty()) {
-                val safeUri = uris[0].toString().replace("\\", "\\\\").replace("'", "\\'")
+        this@MainActivity.filePathCallback = null
+        this@MainActivity.directCameraCallback = { uri ->
+            if (uri != null) {
+                val safeUri = uri.toString().replace("\\", "\\\\").replace("'", "\\'")
+                val label = if (isVideo) "Video Kamera" else "Foto Kamera"
+                val safeLabel = label.replace("'", "\\'")
                 runOnUiThread {
                     webView.evaluateJavascript(
-                        "if (typeof window.onNativeMediaPicked === 'function') window.onNativeMediaPicked('$safeUri');",
+                        "if (typeof window.onNativeMediaPicked === 'function') window.onNativeMediaPicked('$safeUri', '$safeLabel');",
                         null
                     )
                 }
@@ -313,7 +356,7 @@ class MainActivity : AppCompatActivity() {
             webFileChooserLauncher.launch(intent)
         } catch (ex: Exception) {
             Log.e("MainActivity", "Gagal membuka kamera sistem", ex)
-            this@MainActivity.filePathCallback = null
+            this@MainActivity.directCameraCallback = null
             notifyWebStatus("Gagal membuka kamera sistem.")
         }
     }
