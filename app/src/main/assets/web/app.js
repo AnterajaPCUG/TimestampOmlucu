@@ -44,7 +44,7 @@ let galleryActive = false;
 let galleryMediaType = null; // 'image' | 'video' | null
 let isSwitchingCamera = false;
 
-// Buffer frame terakhir agar tidak muncul background biru saat pindah kamera
+// Buffer frame terakhir agar transisi kamera depan/belakang tetap bersambung
 const transitionFrameCanvas = document.createElement('canvas');
 transitionFrameCanvas.width = LOCKED_WIDTH;
 transitionFrameCanvas.height = LOCKED_HEIGHT;
@@ -52,6 +52,7 @@ const transitionFrameCtx = transitionFrameCanvas.getContext('2d');
 let hasTransitionFrame = false;
 
 let webCamStream = null;
+let micStream = null;
 let webFacingMode = 'environment';
 let lampOn = false;
 let logoImage = null;
@@ -199,7 +200,7 @@ document.getElementById('btnFetchAddress').addEventListener('click', async () =>
     statusText.textContent = 'Gagal memuat alamat otomatis (cek koneksi internet).';
   }
 });
-   // === BAGIAN 2: PETA TILE, TRANSISI KAMERA MULUS, SUARA & KONTROL ===
+// === BAGIAN 2: KAMERA DI DALAM KOTAK, TRANSISI BERSAMBUNG & ON/OFF GALERI ===
 const btnStartCam = document.getElementById('btnStartCam');
 const galleryInputEl = document.getElementById('galleryInput');
 const sourceControlsEl = document.querySelector('.source-controls');
@@ -246,7 +247,10 @@ function captureCurrentMediaToTransitionBuffer() {
     sourceVideo.videoHeight
   ) {
     transitionFrameCtx.clearRect(0, 0, LOCKED_WIDTH, LOCKED_HEIGHT);
-    const scale = Math.max(LOCKED_WIDTH / sourceVideo.videoWidth, LOCKED_HEIGHT / sourceVideo.videoHeight);
+    const scale = Math.max(
+      LOCKED_WIDTH / sourceVideo.videoWidth,
+      LOCKED_HEIGHT / sourceVideo.videoHeight
+    );
     const dw = sourceVideo.videoWidth * scale;
     const dh = sourceVideo.videoHeight * scale;
     transitionFrameCtx.drawImage(
@@ -323,6 +327,11 @@ function stopWebCamera(clearState = true) {
   const oldStream = webCamStream;
   webCamStream = null;
   stopStreamOnly(oldStream);
+
+  if (!isProcessingVideo && micStream) {
+    stopStreamOnly(micStream);
+    micStream = null;
+  }
 
   if (clearState) {
     cameraActive = false;
@@ -409,89 +418,90 @@ function loadMediaUrl(url, labelName) {
   }
 }
 
-async function requestCameraStream(facingMode) {
-  const constraintsList = [
-    {
-      video: {
-        facingMode: { exact: facingMode },
-        width: { ideal: 1280 },
-        height: { ideal: 720 }
-      },
-      audio: true
-    },
-    {
-      video: {
-        facingMode: { ideal: facingMode }
-      },
-      audio: true
-    },
-    {
-      video: {
-        facingMode: { ideal: facingMode }
-      },
-      audio: false
-    }
+async function ensureMicStream() {
+  if (micStream && micStream.active) return micStream;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return null;
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+    return micStream;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function requestCameraStreamOnly(facingMode) {
+  const attempts = [
+    { video: { facingMode: { exact: facingMode } }, audio: false },
+    { video: { facingMode: { ideal: facingMode } }, audio: false },
+    { video: true, audio: false }
   ];
 
-  for (const constraints of constraintsList) {
+  for (const constraints of attempts) {
     try {
       return await navigator.mediaDevices.getUserMedia(constraints);
     } catch (_) {}
   }
-  throw new Error('Tidak dapat mengakses kamera');
+  throw new Error('Kamera tidak dapat diakses di WebView');
 }
 
 async function openCameraView(isSwitch = false) {
   turnOffGallery();
+
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    statusText.textContent = 'Kamera tidak tersedia di perangkat ini.';
+    return;
+  }
 
   if (isSwitch && cameraActive) {
     captureCurrentMediaToTransitionBuffer();
     isSwitchingCamera = true;
   }
 
-  if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-    try {
-      const nextStream = await requestCameraStream(webFacingMode);
-      const previousStream = webCamStream;
-      webCamStream = nextStream;
+  try {
+    const nextStream = await requestCameraStreamOnly(webFacingMode);
+    await ensureMicStream();
 
-      sourceVideo.removeAttribute('src');
-      sourceVideo.srcObject = nextStream;
-      sourceVideo.muted = true;
-      sourceVideo.playsInline = true;
-      await sourceVideo.play();
+    const previousStream = webCamStream;
+    webCamStream = nextStream;
 
-      // Hentikan stream lama setelah stream baru mulai jalan
-      if (previousStream && previousStream !== nextStream) {
-        stopStreamOnly(previousStream);
+    sourceVideo.removeAttribute('src');
+    sourceVideo.srcObject = nextStream;
+    sourceVideo.muted = true;
+    sourceVideo.playsInline = true;
+    await sourceVideo.play();
+
+    // Tunggu sampai frame video baru benar-benar punya dimensi sebelum melepas frame transisi
+    await new Promise((resolve) => {
+      if (sourceVideo.videoWidth > 0 && sourceVideo.videoHeight > 0) {
+        resolve();
+        return;
       }
+      const onReady = () => {
+        sourceVideo.removeEventListener('loadeddata', onReady);
+        resolve();
+      };
+      sourceVideo.addEventListener('loadeddata', onReady);
+      setTimeout(resolve, 350);
+    });
 
-      isSwitchingCamera = false;
-      hasTransitionFrame = false;
-      cameraActive = true;
-      mediaMode = 'web-camera';
-      syncSourceButtonsUI();
-      statusText.textContent =
-        webFacingMode === 'user' ? 'Kamera: ON (Depan).' : 'Kamera: ON (Belakang).';
-      return;
-    } catch (_) {
-      isSwitchingCamera = false;
-      hasTransitionFrame = false;
+    if (previousStream && previousStream !== nextStream) {
+      stopStreamOnly(previousStream);
     }
-  }
 
-  stopWebCamera(true);
-  if (window.NativeBridge && typeof window.NativeBridge.openCamera === 'function') {
+    isSwitchingCamera = false;
+    hasTransitionFrame = false;
     cameraActive = true;
+    mediaMode = 'web-camera';
     syncSourceButtonsUI();
-    statusText.textContent = 'Membuka kamera...';
-    window.NativeBridge.openCamera(webFacingMode);
-    return;
+    statusText.textContent =
+      webFacingMode === 'user' ? 'Kamera: ON (Depan).' : 'Kamera: ON (Belakang).';
+  } catch (err) {
+    isSwitchingCamera = false;
+    hasTransitionFrame = false;
+    cameraActive = false;
+    syncSourceButtonsUI();
+    statusText.textContent = `Gagal membuka kamera di kotak: ${err.message || 'izin kamera'}`;
   }
-
-  cameraActive = false;
-  syncSourceButtonsUI();
-  statusText.textContent = 'Kamera tidak tersedia. Gunakan Galeri.';
 }
 
 btnStartCam.addEventListener('click', () => {
@@ -614,10 +624,11 @@ mapScale.addEventListener('input', () => {
 mapOpacity.addEventListener('input', () => {
   mapOpacityVal.textContent = `${mapOpacity.value}%`;
 });
-    // === BAGIAN 3: RENDER OVERLAY, SIMPAN FOTO & PROSES VIDEO DENGAN SUARA ===
-let micAudioStream = null;
+// === BAGIAN 3: RENDER BERSAMBUNG, SIMPAN FOTO & PROSES VIDEO BERSUARA ===
 let audioCtxForRecord = null;
 let audioDestForRecord = null;
+let galleryAudioSourceNode = null;
+let connectedVideoEl = null;
 
 function calcPosXY(pos, itemW, itemH, canvasW, canvasH, pad) {
   let x = pad;
@@ -689,8 +700,16 @@ function renderLoop() {
   canvas.height = LOCKED_HEIGHT;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-  ctx.fillStyle = '#1e293b';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (isSwitchingCamera && hasTransitionFrame) {
+    ctx.save();
+    ctx.globalAlpha = 1;
+    ctx.filter = lampOn ? 'brightness(1.65) contrast(1.12)' : 'none';
+    ctx.drawImage(transitionFrameCanvas, 0, 0, canvas.width, canvas.height);
+    ctx.restore();
+  } else {
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
 
   if (
     cameraActive &&
@@ -704,12 +723,6 @@ function renderLoop() {
     ctx.globalAlpha = 1;
     ctx.filter = lampOn ? 'brightness(1.65) contrast(1.12)' : 'none';
     drawMediaCover(sourceVideo, sourceVideo.videoWidth, sourceVideo.videoHeight);
-    ctx.restore();
-  } else if (isSwitchingCamera && hasTransitionFrame) {
-    ctx.save();
-    ctx.globalAlpha = 1;
-    ctx.filter = lampOn ? 'brightness(1.65) contrast(1.12)' : 'none';
-    ctx.drawImage(transitionFrameCanvas, 0, 0, canvas.width, canvas.height);
     ctx.restore();
   } else if (
     galleryActive &&
@@ -920,55 +933,52 @@ async function attachAudioToCanvasStream(canvasStream) {
   if (!AudioCtx) return;
 
   try {
-    audioCtxForRecord = new AudioCtx();
+    if (!audioCtxForRecord || audioCtxForRecord.state === 'closed') {
+      audioCtxForRecord = new AudioCtx();
+      audioDestForRecord = audioCtxForRecord.createMediaStreamDestination();
+    }
     if (audioCtxForRecord.state === 'suspended') {
       await audioCtxForRecord.resume();
     }
-    audioDestForRecord = audioCtxForRecord.createMediaStreamDestination();
-    let hasAudioSource = false;
+
+    let hasAudio = false;
 
     if (mediaMode === 'gallery-video' && sourceVideo.src) {
       try {
-        const mediaSrc = audioCtxForRecord.createMediaElementSource(sourceVideo);
-        mediaSrc.connect(audioDestForRecord);
-        mediaSrc.connect(audioCtxForRecord.destination);
-        hasAudioSource = true;
+        if (!galleryAudioSourceNode || connectedVideoEl !== sourceVideo) {
+          galleryAudioSourceNode = audioCtxForRecord.createMediaElementSource(sourceVideo);
+          galleryAudioSourceNode.connect(audioDestForRecord);
+          galleryAudioSourceNode.connect(audioCtxForRecord.destination);
+          connectedVideoEl = sourceVideo;
+        }
+        hasAudio = true;
       } catch (_) {}
     }
 
-    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+    const activeMic = await ensureMicStream();
+    if (activeMic && activeMic.getAudioTracks().length > 0) {
       try {
-        micAudioStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-        const micSrc = audioCtxForRecord.createMediaStreamSource(micAudioStream);
+        const micSrc = audioCtxForRecord.createMediaStreamSource(activeMic);
         micSrc.connect(audioDestForRecord);
-        hasAudioSource = true;
+        hasAudio = true;
       } catch (_) {}
     }
 
-    if (hasAudioSource) {
+    if (hasAudio && audioDestForRecord) {
       audioDestForRecord.stream.getAudioTracks().forEach((track) => {
-        canvasStream.addTrack(track);
+        if (!canvasStream.getAudioTracks().some((t) => t.id === track.id)) {
+          canvasStream.addTrack(track);
+        }
       });
     }
   } catch (_) {}
 }
 
 function cleanupRecordingAudio() {
-  if (micAudioStream) {
-    micAudioStream.getTracks().forEach((t) => {
-      try {
-        t.stop();
-      } catch (_) {}
-    });
-    micAudioStream = null;
+  if (!cameraActive && micStream) {
+    stopStreamOnly(micStream);
+    micStream = null;
   }
-  if (audioCtxForRecord) {
-    try {
-      audioCtxForRecord.close();
-    } catch (_) {}
-    audioCtxForRecord = null;
-  }
-  audioDestForRecord = null;
 }
 
 document.getElementById('btnProcessVideo').addEventListener('click', () => {
@@ -1047,4 +1057,4 @@ function stopVideoProcessing() {
 }
 
 init();
-    
+  
