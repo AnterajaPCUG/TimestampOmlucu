@@ -778,7 +778,7 @@ mapScale.addEventListener('input', () => {
 mapOpacity.addEventListener('input', () => {
   mapOpacityVal.textContent = `${mapOpacity.value}%`;
 });
-  // === BAGIAN 3: RENDER FOTO/KAMERA + OVERLAY & SUARA REKAMAN ===
+    // === BAGIAN 3: RENDER FOTO/KAMERA + OVERLAY & SUARA REKAMAN ===
 let audioCtxForRecord = null;
 let audioDestForRecord = null;
 let galleryAudioSourceNode = null;
@@ -1086,43 +1086,58 @@ function getSupportedVideoMimeType() {
 
 async function attachAudioToCanvasStream(canvasStream) {
   let hasAudio = false;
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
 
   const activeMic = await ensureMicStream(true);
-  if (activeMic && activeMic.getAudioTracks().length > 0) {
-    activeMic.getAudioTracks().forEach((track) => {
-      track.enabled = true;
-      if (track.readyState === 'live' && !canvasStream.getAudioTracks().some((t) => t.id === track.id)) {
-        canvasStream.addTrack(track);
-        hasAudio = true;
-      }
-    });
-  }
+  const micTracks = activeMic ? activeMic.getAudioTracks().filter((t) => t.readyState === 'live') : [];
+  micTracks.forEach((t) => {
+    t.enabled = true;
+  });
 
-  if (mediaMode === 'gallery-video' && sourceVideo.src) {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (AudioCtx) {
-      try {
-        if (!audioCtxForRecord || audioCtxForRecord.state === 'closed') {
-          audioCtxForRecord = new AudioCtx();
-          audioDestForRecord = audioCtxForRecord.createMediaStreamDestination();
-        }
-        if (audioCtxForRecord.state === 'suspended') {
-          await audioCtxForRecord.resume();
-        }
+  if (AudioCtx && (micTracks.length > 0 || (mediaMode === 'gallery-video' && sourceVideo.src))) {
+    try {
+      if (!audioCtxForRecord || audioCtxForRecord.state === 'closed') {
+        audioCtxForRecord = new AudioCtx();
+        audioDestForRecord = audioCtxForRecord.createMediaStreamDestination();
+      }
+      if (audioCtxForRecord.state === 'suspended') {
+        await audioCtxForRecord.resume();
+      }
+
+      if (micTracks.length > 0) {
+        const micSource = audioCtxForRecord.createMediaStreamSource(new MediaStream(micTracks));
+        const micGain = audioCtxForRecord.createGain();
+        micGain.gain.value = 1.5;
+        micSource.connect(micGain);
+        micGain.connect(audioDestForRecord);
+      }
+
+      if (mediaMode === 'gallery-video' && sourceVideo.src) {
         if (!galleryAudioSourceNode || connectedVideoEl !== sourceVideo) {
           galleryAudioSourceNode = audioCtxForRecord.createMediaElementSource(sourceVideo);
           galleryAudioSourceNode.connect(audioDestForRecord);
           galleryAudioSourceNode.connect(audioCtxForRecord.destination);
           connectedVideoEl = sourceVideo;
         }
-        audioDestForRecord.stream.getAudioTracks().forEach((track) => {
-          if (!canvasStream.getAudioTracks().some((t) => t.id === track.id)) {
-            canvasStream.addTrack(track);
-            hasAudio = true;
-          }
-        });
-      } catch (_) {}
-    }
+      }
+
+      audioDestForRecord.stream.getAudioTracks().forEach((track) => {
+        track.enabled = true;
+        if (!canvasStream.getAudioTracks().some((t) => t.id === track.id)) {
+          canvasStream.addTrack(track);
+          hasAudio = true;
+        }
+      });
+    } catch (_) {}
+  }
+
+  if (!hasAudio && micTracks.length > 0) {
+    micTracks.forEach((track) => {
+      if (!canvasStream.getAudioTracks().some((t) => t.id === track.id)) {
+        canvasStream.addTrack(track);
+        hasAudio = true;
+      }
+    });
   }
 
   return hasAudio;
@@ -1213,4 +1228,4 @@ function stopVideoProcessing() {
 }
 
 init();
-                
+                        
