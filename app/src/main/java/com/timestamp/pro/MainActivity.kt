@@ -37,6 +37,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -55,6 +56,7 @@ class MainActivity : AppCompatActivity() {
     private var isLicenseVerified: Boolean = false
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var directCameraCallback: ((Uri?) -> Unit)? = null
+    private var pendingCameraOutputFile: File? = null
     private var chooserLaunchedAtMs: Long = 0L
 
     private var backTorchCameraId: String? = null
@@ -64,7 +66,7 @@ class MainActivity : AppCompatActivity() {
     private val keyLicenseCode = "saved_license_key"
 
     // Isi dengan URL Web App Google Apps Script kamu jika ingin verifikasi online ke Spreadsheet
-    private val licenseScriptUrl = "https://script.google.com/macros/s/AKfycbyqmOzIRRSeLvlztUfR1ZILmSfJZ4gf8rvf9kGJPfP2DPzCwfNl-EtuhdOA18HRsYidTg/exec"
+    private val licenseScriptUrl = "MASUKKAN_URL_WEB_APP_APPS_SCRIPT_KAMU_DI_SINI"
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -86,13 +88,22 @@ class MainActivity : AppCompatActivity() {
     ) { result ->
         val webCb = filePathCallback
         val camCb = directCameraCallback
+        val outFile = pendingCameraOutputFile
         filePathCallback = null
         directCameraCallback = null
+        pendingCameraOutputFile = null
 
         var pickedUri: Uri? = null
         if (result.resultCode == RESULT_OK) {
             val resolved = extractUrisFromResult(result.data)
-            pickedUri = resolved.firstOrNull() ?: findLatestMediaUriSince(chooserLaunchedAtMs)
+            pickedUri = resolved.firstOrNull()
+                ?: if (outFile != null && outFile.exists() && outFile.length() > 0L) {
+                    Uri.fromFile(outFile)
+                } else {
+                    findLatestMediaUriSince(chooserLaunchedAtMs)
+                }
+        } else {
+            outFile?.delete()
         }
 
         val cachedUri = pickedUri?.let { copyUriToCacheFile(it) } ?: pickedUri
@@ -127,7 +138,6 @@ class MainActivity : AppCompatActivity() {
             showLicenseDialog(deviceId, savedKey)
         }
     }
-
     private fun findBackFlashCameraId(): String? {
         if (backTorchCameraId != null) return backTorchCameraId
         val cameraManager = getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return null
@@ -464,8 +474,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-
-    private fun launchSystemCamera(isVideo: Boolean) {
+        private fun launchSystemCamera(isVideo: Boolean) {
         if (!isLicenseVerified) {
             showLicenseDialog(getUniqueDeviceId(), getSavedLicenseKey())
             return
@@ -499,11 +508,31 @@ class MainActivity : AppCompatActivity() {
         val intent = Intent(
             if (isVideo) MediaStore.ACTION_VIDEO_CAPTURE else MediaStore.ACTION_IMAGE_CAPTURE
         )
+        if (!isVideo) {
+            try {
+                val photoFile = File(cacheDir, "cam_photo_${System.currentTimeMillis()}.jpg")
+                pendingCameraOutputFile = photoFile
+                val photoUri = FileProvider.getUriForFile(
+                    this,
+                    "${applicationContext.packageName}.fileprovider",
+                    photoFile
+                )
+                intent.putExtra(MediaStore.EXTRA_OUTPUT, photoUri)
+                intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (ex: Exception) {
+                Log.w("MainActivity", "Fallback tanpa EXTRA_OUTPUT kamera", ex)
+                pendingCameraOutputFile = null
+            }
+        } else {
+            pendingCameraOutputFile = null
+        }
+
         try {
             webFileChooserLauncher.launch(intent)
         } catch (ex: Exception) {
             Log.e("MainActivity", "Gagal membuka kamera sistem", ex)
             this@MainActivity.directCameraCallback = null
+            pendingCameraOutputFile = null
             notifyWebStatus("Gagal membuka kamera sistem.")
         }
     }
