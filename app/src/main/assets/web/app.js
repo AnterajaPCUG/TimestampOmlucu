@@ -782,13 +782,14 @@ mapScale.addEventListener('input', () => {
 mapOpacity.addEventListener('input', () => {
   mapOpacityVal.textContent = `${mapOpacity.value}%`;
 });
-    // === BAGIAN 3: RENDER FOTO/KAMERA + OVERLAY & SUARA REKAMAN ===
+                      // === BAGIAN 3: RENDER FOTO/KAMERA + OVERLAY & SUARA REKAMAN ===
 let audioCtxForRecord = null;
 let audioDestForRecord = null;
 let galleryAudioSourceNode = null;
 let connectedVideoEl = null;
 let manualTimeOverride = false;
 let frameRequestTimer = null;
+let nativeVideoActive = false;
 
 manualTime.addEventListener('input', () => {
   manualTimeOverride = true;
@@ -837,7 +838,7 @@ function formatFullDateTimeId(dateVal, timeVal) {
   const dt = new Date(y, (m || 1) - 1, d || 1);
   const dayName = days[dt.getDay()] || '';
   const monthName = months[(m || 1) - 1] || '';
-  const timeStr = timeVal || '22:33:22';
+  const timeStr = timeVal || '23:40:00';
   return `${dayName}, ${d} ${monthName} ${y} ${timeStr}`;
 }
 
@@ -1187,6 +1188,44 @@ document.getElementById('btnProcessVideo').addEventListener('click', () => {
 });
 
 async function startVideoProcessing() {
+  const useNativeCamRecord =
+    cameraActive &&
+    mediaMode === 'web-camera' &&
+    window.NativeBridge &&
+    typeof window.NativeBridge.startNativeVideoRecord === 'function';
+
+  if (useNativeCamRecord) {
+    const isFront = webFacingMode === 'user';
+    const overlaySummary = [
+      formatFullDateTimeId(manualDate.value, manualTime.value),
+      formatCoordCompact(gpsState.lat, gpsState.lng, gpsState.accuracy),
+      (addressText.value || '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, 2).join(', '),
+      fullName.value.trim() || '-'
+    ]
+      .filter(Boolean)
+      .join(' | ');
+
+    stopWebCamera(true);
+    try {
+      window.NativeBridge.startNativeVideoRecord(overlaySummary, isFront);
+    } catch (_) {}
+
+    nativeVideoActive = true;
+    isProcessingVideo = true;
+    processStartTime = Date.now();
+    processTimer.classList.remove('hidden');
+    document.getElementById('btnProcessVideo').textContent = 'Selesai & Unduh';
+    statusText.textContent = 'Merekam video + suara mikrofon native...';
+
+    processInterval = setInterval(() => {
+      const sec = Math.floor((Date.now() - processStartTime) / 1000);
+      const m = String(Math.floor(sec / 60)).padStart(2, '0');
+      const s = String(sec % 60).padStart(2, '0');
+      processTimer.textContent = `${m}:${s}`;
+    }, 500);
+    return;
+  }
+
   if (typeof MediaRecorder === 'undefined') {
     statusText.textContent = 'Perangkat/browser ini tidak mendukung pemrosesan MediaRecorder.';
     return;
@@ -1194,12 +1233,6 @@ async function startVideoProcessing() {
 
   const canvasStream = canvas.captureStream(30);
   const videoTrack = canvasStream.getVideoTracks()[0];
-
-  if (window.NativeBridge && typeof window.NativeBridge.startAudioRecording === 'function') {
-    try {
-      window.NativeBridge.startAudioRecording();
-    } catch (_) {}
-  }
 
   if (mediaMode === 'gallery-video') {
     sourceVideo.currentTime = 0;
@@ -1252,7 +1285,7 @@ async function startVideoProcessing() {
   document.getElementById('btnProcessVideo').textContent = 'Selesai & Unduh';
   statusText.textContent = hasAudio
     ? 'Sedang memproses video + suara mikrofon...'
-    : 'Sedang memproses video (audio native aktif jika diizinkan)...';
+    : 'Sedang memproses video...';
 
   if (videoTrack && typeof videoTrack.requestFrame === 'function') {
     frameRequestTimer = setInterval(() => {
@@ -1277,7 +1310,16 @@ function stopVideoProcessing() {
     clearInterval(frameRequestTimer);
     frameRequestTimer = null;
   }
-  if (mediaRecorder && isProcessingVideo) mediaRecorder.stop();
+  if (nativeVideoActive) {
+    nativeVideoActive = false;
+    if (window.NativeBridge && typeof window.NativeBridge.stopNativeVideoRecord === 'function') {
+      try {
+        window.NativeBridge.stopNativeVideoRecord(true);
+      } catch (_) {}
+    }
+  } else if (mediaRecorder && isProcessingVideo) {
+    mediaRecorder.stop();
+  }
   isProcessingVideo = false;
   clearInterval(processInterval);
   processTimer.classList.add('hidden');
@@ -1285,3 +1327,4 @@ function stopVideoProcessing() {
 }
 
 init();
+    
