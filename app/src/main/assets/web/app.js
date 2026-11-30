@@ -626,7 +626,6 @@ async function openCameraView(isSwitch = false, prevFacingMode = webFacingMode) 
     galleryActive = false;
     mediaMode = 'web-camera';
     syncSourceButtonsUI();
-    ensureMicStream(false).catch(() => {});
     if (lampOn) {
       await applyHardwareTorch(true);
     }
@@ -783,11 +782,31 @@ mapScale.addEventListener('input', () => {
 mapOpacity.addEventListener('input', () => {
   mapOpacityVal.textContent = `${mapOpacity.value}%`;
 });
-      // === BAGIAN 3: RENDER FOTO/KAMERA + OVERLAY & SUARA REKAMAN ===
+    // === BAGIAN 3: RENDER FOTO/KAMERA + OVERLAY & SUARA REKAMAN ===
 let audioCtxForRecord = null;
 let audioDestForRecord = null;
 let galleryAudioSourceNode = null;
 let connectedVideoEl = null;
+let manualTimeOverride = false;
+let frameRequestTimer = null;
+
+manualTime.addEventListener('input', () => {
+  manualTimeOverride = true;
+});
+
+document.getElementById('btnSyncNow').addEventListener('click', () => {
+  manualTimeOverride = false;
+  syncDateTimeNow();
+});
+
+function tickLiveClockIfNeeded() {
+  if (manualTimeOverride) return;
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, '0');
+  const min = String(now.getMinutes()).padStart(2, '0');
+  const ss = String(now.getSeconds()).padStart(2, '0');
+  manualTime.value = `${hh}:${min}:${ss}`;
+}
 
 function calcPosXY(pos, itemW, itemH, canvasW, canvasH, pad) {
   let x = pad;
@@ -814,11 +833,11 @@ function formatFullDateTimeId(dateVal, timeVal) {
     'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
   ];
 
-  const [y, m, d] = (dateVal || '2026-11-28').split('-').map(Number);
+  const [y, m, d] = (dateVal || '2026-11-30').split('-').map(Number);
   const dt = new Date(y, (m || 1) - 1, d || 1);
   const dayName = days[dt.getDay()] || '';
   const monthName = months[(m || 1) - 1] || '';
-  const timeStr = timeVal || '15:45:00';
+  const timeStr = timeVal || '22:33:22';
   return `${dayName}, ${d} ${monthName} ${y} ${timeStr}`;
 }
 
@@ -854,9 +873,12 @@ function drawMediaCover(mediaEl, srcW, srcH) {
   ctx.drawImage(mediaEl, offsetX, offsetY, drawW, drawH);
 }
 
-function renderLoop() {
-  canvas.width = LOCKED_WIDTH;
-  canvas.height = LOCKED_HEIGHT;
+function renderFrameOnce() {
+  tickLiveClockIfNeeded();
+  if (canvas.width !== LOCKED_WIDTH || canvas.height !== LOCKED_HEIGHT) {
+    canvas.width = LOCKED_WIDTH;
+    canvas.height = LOCKED_HEIGHT;
+  }
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
   if (isSwitchingCamera && hasTransitionFrame) {
@@ -913,6 +935,10 @@ function renderLoop() {
   }
 
   drawOverlays();
+}
+
+function renderLoop() {
+  renderFrameOnce();
   requestAnimationFrame(renderLoop);
 }
 
@@ -1112,7 +1138,7 @@ async function attachAudioToCanvasStream(canvasStream) {
       if (micTracks.length > 0) {
         const micSource = audioCtxForRecord.createMediaStreamSource(new MediaStream(micTracks));
         const micGain = audioCtxForRecord.createGain();
-        micGain.gain.value = 1.5;
+        micGain.gain.value = 1.8;
         micSource.connect(micGain);
         micGain.connect(audioDestForRecord);
       }
@@ -1167,6 +1193,8 @@ async function startVideoProcessing() {
   }
 
   const canvasStream = canvas.captureStream(30);
+  const videoTrack = canvasStream.getVideoTracks()[0];
+
   if (window.NativeBridge && typeof window.NativeBridge.startAudioRecording === 'function') {
     try {
       window.NativeBridge.startAudioRecording();
@@ -1198,6 +1226,10 @@ async function startVideoProcessing() {
   };
 
   mediaRecorder.onstop = () => {
+    if (frameRequestTimer) {
+      clearInterval(frameRequestTimer);
+      frameRequestTimer = null;
+    }
     cleanupRecordingAudio();
     const finalType = mediaRecorder.mimeType || mimeType || 'video/webm';
     const ext = finalType.includes('mp4') ? 'mp4' : 'webm';
@@ -1213,7 +1245,7 @@ async function startVideoProcessing() {
     triggerFileDownload(blob, filename, label);
   };
 
-  mediaRecorder.start(250);
+  mediaRecorder.start(1000);
   isProcessingVideo = true;
   processStartTime = Date.now();
   processTimer.classList.remove('hidden');
@@ -1221,6 +1253,16 @@ async function startVideoProcessing() {
   statusText.textContent = hasAudio
     ? 'Sedang memproses video + suara mikrofon...'
     : 'Sedang memproses video (audio native aktif jika diizinkan)...';
+
+  if (videoTrack && typeof videoTrack.requestFrame === 'function') {
+    frameRequestTimer = setInterval(() => {
+      if (isProcessingVideo && videoTrack.readyState === 'live') {
+        try {
+          videoTrack.requestFrame();
+        } catch (_) {}
+      }
+    }, 66);
+  }
 
   processInterval = setInterval(() => {
     const sec = Math.floor((Date.now() - processStartTime) / 1000);
@@ -1231,6 +1273,10 @@ async function startVideoProcessing() {
 }
 
 function stopVideoProcessing() {
+  if (frameRequestTimer) {
+    clearInterval(frameRequestTimer);
+    frameRequestTimer = null;
+  }
   if (mediaRecorder && isProcessingVideo) mediaRecorder.stop();
   isProcessingVideo = false;
   clearInterval(processInterval);
@@ -1239,4 +1285,3 @@ function stopVideoProcessing() {
 }
 
 init();
-  
