@@ -301,7 +301,9 @@ document.getElementById('btnRefreshMap').addEventListener('click', () => {
 
 async function applyHardwareTorch(enable) {
   const wantTorch = Boolean(enable);
-  if (webCamStream && webFacingMode === 'environment') {
+  const isFront = webFacingMode === 'user';
+
+  if (webCamStream && !isFront) {
     const tracks = webCamStream.getVideoTracks();
     for (const track of tracks) {
       if (typeof track.applyConstraints === 'function') {
@@ -315,10 +317,15 @@ async function applyHardwareTorch(enable) {
       }
     }
   }
+
   if (window.NativeBridge && typeof window.NativeBridge.setTorch === 'function') {
     try {
-      window.NativeBridge.setTorch(wantTorch && webFacingMode === 'environment');
-    } catch (_) {}
+      window.NativeBridge.setTorch(wantTorch, isFront);
+    } catch (_) {
+      try {
+        window.NativeBridge.setTorch(wantTorch);
+      } catch (__) {}
+    }
   }
 }
 
@@ -338,9 +345,7 @@ btnTorch.addEventListener('click', async () => {
   lampOn = !lampOn;
   syncLampButtonUI();
   await applyHardwareTorch(lampOn);
-  statusText.textContent = lampOn
-    ? (webFacingMode === 'user' ? 'Lampu: ON (Mode layar depan).' : 'Lampu: ON.')
-    : 'Lampu: OFF.';
+  statusText.textContent = lampOn ? 'Lampu: ON.' : 'Lampu: OFF.';
 });
 
 function stopStreamOnly(streamToStop) {
@@ -778,7 +783,7 @@ mapScale.addEventListener('input', () => {
 mapOpacity.addEventListener('input', () => {
   mapOpacityVal.textContent = `${mapOpacity.value}%`;
 });
-    // === BAGIAN 3: RENDER FOTO/KAMERA + OVERLAY & SUARA REKAMAN ===
+      // === BAGIAN 3: RENDER FOTO/KAMERA + OVERLAY & SUARA REKAMAN ===
 let audioCtxForRecord = null;
 let audioDestForRecord = null;
 let galleryAudioSourceNode = null;
@@ -1162,6 +1167,12 @@ async function startVideoProcessing() {
   }
 
   const canvasStream = canvas.captureStream(30);
+  if (window.NativeBridge && typeof window.NativeBridge.startAudioRecording === 'function') {
+    try {
+      window.NativeBridge.startAudioRecording();
+    } catch (_) {}
+  }
+
   if (mediaMode === 'gallery-video') {
     sourceVideo.currentTime = 0;
     sourceVideo.muted = false;
@@ -1209,7 +1220,7 @@ async function startVideoProcessing() {
   document.getElementById('btnProcessVideo').textContent = 'Selesai & Unduh';
   statusText.textContent = hasAudio
     ? 'Sedang memproses video + suara mikrofon...'
-    : 'Sedang memproses video (izin mikrofon belum aktif)...';
+    : 'Sedang memproses video (audio native aktif jika diizinkan)...';
 
   processInterval = setInterval(() => {
     const sec = Math.floor((Date.now() - processStartTime) / 1000);
@@ -1228,4 +1239,4 @@ function stopVideoProcessing() {
 }
 
 init();
-                        
+  
