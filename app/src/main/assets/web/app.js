@@ -300,8 +300,8 @@ document.getElementById('btnRefreshMap').addEventListener('click', () => {
 });
 
 async function applyHardwareTorch(enable) {
-  const wantTorch = Boolean(enable) && webFacingMode === 'environment';
-  if (webCamStream) {
+  const wantTorch = Boolean(enable);
+  if (webCamStream && webFacingMode === 'environment') {
     const tracks = webCamStream.getVideoTracks();
     for (const track of tracks) {
       if (typeof track.applyConstraints === 'function') {
@@ -715,7 +715,7 @@ mapScale.addEventListener('input', () => {
 mapOpacity.addEventListener('input', () => {
   mapOpacityVal.textContent = `${mapOpacity.value}%`;
 });
-                              // === BAGIAN 3: RENDER BERSAMBUNG, SIMPAN FOTO & PROSES VIDEO BERSUARA ===
+     // === BAGIAN 3: RENDER BERSAMBUNG, SIMPAN FOTO & PROSES VIDEO BERSUARA ===
 let audioCtxForRecord = null;
 let audioDestForRecord = null;
 let galleryAudioSourceNode = null;
@@ -1147,4 +1147,3 @@ function stopVideoProcessing() {
 }
 
 init();
-    
