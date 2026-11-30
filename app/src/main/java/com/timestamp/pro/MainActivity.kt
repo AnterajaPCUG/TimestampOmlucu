@@ -11,6 +11,11 @@ import android.database.Cursor
 import android.graphics.Color
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -43,6 +48,7 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -59,8 +65,12 @@ class MainActivity : AppCompatActivity() {
     private var pendingCameraOutputFile: File? = null
     private var chooserLaunchedAtMs: Long = 0L
 
-    private var backTorchCameraId: String? = null
+    private val activeTorchCameraIds = mutableSetOf<String>()
     private var isDeviceTorchOn: Boolean = false
+
+    private var nativeAudioRecorder: MediaRecorder? = null
+    private var nativeAudioFile: File? = null
+    private var isRecordingNativeAudio: Boolean = false
 
     private val prefsName = "timestamp_license_prefs"
     private val keyLicenseCode = "saved_license_key"
@@ -138,42 +148,226 @@ class MainActivity : AppCompatActivity() {
             showLicenseDialog(deviceId, savedKey)
         }
     }
-    private fun findBackFlashCameraId(): String? {
-        if (backTorchCameraId != null) return backTorchCameraId
-        val cameraManager = getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return null
-        return try {
-            val found = cameraManager.cameraIdList.firstOrNull { id ->
-                val chars = cameraManager.getCameraCharacteristics(id)
-                val facing = chars.get(CameraCharacteristics.LENS_FACING)
-                val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-                facing == CameraCharacteristics.LENS_FACING_BACK && hasFlash
+    @Suppress("DEPRECATION")
+    private fun startNativeMicRecording() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            ensureBasicPermissions()
+            return
+        }
+        stopNativeMicRecordingInternal(deleteFile = true)
+
+        try {
+            val outAudio = File(cacheDir, "mic_record_${System.currentTimeMillis()}.m4a")
+            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(this)
+            } else {
+                MediaRecorder()
             }
-            backTorchCameraId = found
-            found
+            recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            recorder.setAudioSamplingRate(44100)
+            recorder.setAudioEncodingBitRate(128000)
+            recorder.setOutputFile(outAudio.absolutePath)
+            recorder.prepare()
+            recorder.start()
+
+            nativeAudioRecorder = recorder
+            nativeAudioFile = outAudio
+            isRecordingNativeAudio = true
+            notifyWebStatus("Perekaman suara mikrofon native aktif...")
         } catch (ex: Exception) {
-            Log.w("MainActivity", "Gagal mencari kamera flash belakang", ex)
-            null
+            Log.w("MainActivity", "Gagal memulai perekaman suara native", ex)
+            nativeAudioRecorder = null
+            nativeAudioFile = null
+            isRecordingNativeAudio = false
         }
     }
 
-    private fun setDeviceTorch(enable: Boolean) {
+    private fun stopNativeMicRecordingInternal(deleteFile: Boolean) {
+        val rec = nativeAudioRecorder
+        nativeAudioRecorder = null
+        isRecordingNativeAudio = false
+        if (rec != null) {
+            try {
+                rec.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                rec.reset()
+                rec.release()
+            } catch (_: Exception) {
+            }
+        }
+        if (deleteFile) {
+            nativeAudioFile?.delete()
+            nativeAudioFile = null
+        }
+    }
+
+    private fun muxAudioIntoVideoFile(videoFile: File, audioFile: File, muxedOutFile: File): Boolean {
+        var videoExtractor: MediaExtractor? = null
+        var audioExtractor: MediaExtractor? = null
+        var muxer: MediaMuxer? = null
+
+        return try {
+            videoExtractor = MediaExtractor().apply { setDataSource(videoFile.absolutePath) }
+            audioExtractor = MediaExtractor().apply { setDataSource(audioFile.absolutePath) }
+
+            var videoTrackIndex = -1
+            var videoFormat: MediaFormat? = null
+            for (i in 0 until videoExtractor.trackCount) {
+                val fmt = videoExtractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("video/")) {
+                    videoTrackIndex = i
+                    videoFormat = fmt
+                    break
+                }
+            }
+
+            var audioTrackIndex = -1
+            var audioFormat: MediaFormat? = null
+            for (i in 0 until audioExtractor.trackCount) {
+                val fmt = audioExtractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("audio/")) {
+                    audioTrackIndex = i
+                    audioFormat = fmt
+                    break
+                }
+            }
+
+            if (videoTrackIndex < 0 || videoFormat == null) return false
+
+            muxer = MediaMuxer(muxedOutFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val muxVideoTrack = muxer.addTrack(videoFormat)
+            val muxAudioTrack = if (audioTrackIndex >= 0 && audioFormat != null) {
+                muxer.addTrack(audioFormat)
+            } else {
+                -1
+            }
+
+            muxer.start()
+
+            val bufferSize = 1024 * 1024
+            val buffer = ByteBuffer.allocate(bufferSize)
+            val info = MediaCodec.BufferInfo()
+
+            videoExtractor.selectTrack(videoTrackIndex)
+            while (true) {
+                info.offset = 0
+                info.size = videoExtractor.readSampleData(buffer, 0)
+                if (info.size < 0) break
+                info.presentationTimeUs = videoExtractor.sampleTime
+                @Suppress("DEPRECATION")
+                info.flags = videoExtractor.sampleFlags
+                muxer.writeSampleData(muxVideoTrack, buffer, info)
+                videoExtractor.advance()
+            }
+
+            if (muxAudioTrack >= 0 && audioTrackIndex >= 0) {
+                audioExtractor.selectTrack(audioTrackIndex)
+                while (true) {
+                    info.offset = 0
+                    info.size = audioExtractor.readSampleData(buffer, 0)
+                    if (info.size < 0) break
+                    info.presentationTimeUs = audioExtractor.sampleTime
+                    @Suppress("DEPRECATION")
+                    info.flags = audioExtractor.sampleFlags
+                    muxer.writeSampleData(muxAudioTrack, buffer, info)
+                    audioExtractor.advance()
+                }
+            }
+
+            muxer.stop()
+            muxedOutFile.exists() && muxedOutFile.length() > 0L
+        } catch (ex: Exception) {
+            Log.w("MainActivity", "Muxing audio/video gagal, pakai file asli", ex)
+            false
+        } finally {
+            try {
+                videoExtractor?.release()
+            } catch (_: Exception) {
+            }
+            try {
+                audioExtractor?.release()
+            } catch (_: Exception) {
+            }
+            try {
+                muxer?.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun findTorchCameraIds(preferFront: Boolean): List<String> {
+        val cameraManager = getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return emptyList()
+        return try {
+            val ids = cameraManager.cameraIdList.toList()
+            val targetFacing = if (preferFront) {
+                CameraCharacteristics.LENS_FACING_FRONT
+            } else {
+                CameraCharacteristics.LENS_FACING_BACK
+            }
+
+            val preferred = ids.filter { id ->
+                val chars = cameraManager.getCameraCharacteristics(id)
+                val facing = chars.get(CameraCharacteristics.LENS_FACING)
+                val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                facing == targetFacing && hasFlash
+            }
+
+            if (preferred.isNotEmpty()) return preferred
+
+            ids.filter { id ->
+                val chars = cameraManager.getCameraCharacteristics(id)
+                chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+        } catch (ex: Exception) {
+            Log.w("MainActivity", "Gagal mencari ID kamera flash", ex)
+            emptyList()
+        }
+    }
+
+    private fun setDeviceTorch(enable: Boolean, preferFront: Boolean = false) {
         runOnUiThread {
             try {
-                val cameraManager = getSystemService(Context.CAMERA_SERVICE) as? CameraManager
-                val camId = findBackFlashCameraId()
-                if (cameraManager != null && camId != null) {
-                    cameraManager.setTorchMode(camId, enable)
-                    isDeviceTorchOn = enable
-                    val stateStr = if (enable) "true" else "false"
-                    if (::webView.isInitialized) {
-                        webView.evaluateJavascript(
-                            "if (typeof window.onNativeLampState === 'function') window.onNativeLampState($stateStr);",
-                            null
-                        )
+                val cameraManager = getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return@runOnUiThread
+                if (enable) {
+                    val targets = findTorchCameraIds(preferFront)
+                    for (camId in targets) {
+                        try {
+                            cameraManager.setTorchMode(camId, true)
+                            activeTorchCameraIds.add(camId)
+                        } catch (ex: Exception) {
+                            Log.w("MainActivity", "Gagal menyalakan torch pada cameraId=$camId", ex)
+                        }
                     }
+                    isDeviceTorchOn = activeTorchCameraIds.isNotEmpty()
+                } else {
+                    val toTurnOff = activeTorchCameraIds.toList().ifEmpty { findTorchCameraIds(preferFront) }
+                    for (camId in toTurnOff) {
+                        try {
+                            cameraManager.setTorchMode(camId, false)
+                        } catch (_: Exception) {
+                        }
+                    }
+                    activeTorchCameraIds.clear()
+                    isDeviceTorchOn = false
+                }
+
+                if (::webView.isInitialized) {
+                    val stateStr = if (isDeviceTorchOn || enable) "true" else "false"
+                    webView.evaluateJavascript(
+                        "if (typeof window.onNativeLampState === 'function') window.onNativeLampState($stateStr);",
+                        null
+                    )
                 }
             } catch (ex: Exception) {
-                Log.w("MainActivity", "Torch tidak tersedia untuk kamera aktif", ex)
+                Log.w("MainActivity", "Torch gagal diatur", ex)
             }
         }
     }
@@ -398,95 +592,44 @@ class MainActivity : AppCompatActivity() {
     private fun saveMediaBase64ToGallery(base64Data: String, filename: String, isVideo: Boolean) {
         executor.execute {
             try {
+                stopNativeMicRecordingInternal(deleteFile = false)
+                val audioFile = nativeAudioFile
+                nativeAudioFile = null
+
                 val cleanBase64 = if (base64Data.contains(",")) {
                     base64Data.substringAfter(",")
                 } else {
                     base64Data
                 }
-                val bytes = Base64.decode(cleanBase64, Base64.DEFAULT)
-                if (bytes.isEmpty()) {
+                val rawBytes = Base64.decode(cleanBase64, Base64.DEFAULT)
+                if (rawBytes.isEmpty()) {
+                    audioFile?.delete()
                     notifyWebStatus("Gagal menyimpan: data file kosong.")
                     return@execute
                 }
 
-                val safeName = if (filename.isBlank()) {
+                var finalBytes = rawBytes
+                var safeName = if (filename.isBlank()) {
                     if (isVideo) "Timestamp_Video_${System.currentTimeMillis()}.mp4"
                     else "Timestamp_Foto_${System.currentTimeMillis()}.jpg"
                 } else {
                     filename
                 }
 
-                val mimeType = if (isVideo) {
-                    if (safeName.lowercase(Locale.ROOT).endsWith(".webm")) "video/webm" else "video/mp4"
-                } else {
-                    if (safeName.lowercase(Locale.ROOT).endsWith(".png")) "image/png" else "image/jpeg"
-                }
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val collection = if (isVideo) {
-                        MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                    } else {
-                        MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                    }
-
-                    val relDir = if (isVideo) {
-                        "${Environment.DIRECTORY_MOVIES}/TimestampCamera"
-                    } else {
-                        "${Environment.DIRECTORY_PICTURES}/TimestampCamera"
-                    }
-
-                    val values = ContentValues().apply {
-                        put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
-                        put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                        put(MediaStore.MediaColumns.RELATIVE_PATH, relDir)
-                        put(MediaStore.MediaColumns.IS_PENDING, 1)
-                    }
-
-                    val itemUri = contentResolver.insert(collection, values)
-                    if (itemUri != null) {
-                        contentResolver.openOutputStream(itemUri)?.use { out ->
-                            out.write(bytes)
-                            out.flush()
+                if (isVideo && audioFile != null && audioFile.exists() && audioFile.length() > 0L) {
+                    val rawVideoFile = File(cacheDir, "raw_vid_${System.currentTimeMillis()}.webm")
+                    val muxedFile = File(cacheDir, "muxed_vid_${System.currentTimeMillis()}.mp4")
+                    try {
+                        FileOutputStream(rawVideoFile).use { it.write(rawBytes) }
+                        if (muxAudioIntoVideoFile(rawVideoFile, audioFile, muxedFile)) {
+                            finalBytes = muxedFile.readBytes()
+                            safeName = safeName.replace(Regex("\\.(webm|mkv|3gp)$", RegexOption.IGNORE_CASE), ".mp4")
                         }
-                        values.clear()
-                        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                        contentResolver.update(itemUri, values, null, null)
-
-                        runOnUiThread {
-                            Toast.makeText(this, "Tersimpan ke Galeri: $safeName", Toast.LENGTH_SHORT).show()
-                            notifyWebStatus("Tersimpan ke Galeri: $safeName")
-                        }
-                    } else {
-                        notifyWebStatus("Gagal membuat entri Galeri.")
-                    }
-                } else {
-                    val baseDir = if (isVideo) {
-                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
-                    } else {
-                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
-                    }
-                    val targetDir = File(baseDir, "TimestampCamera").apply { mkdirs() }
-                    val outFile = File(targetDir, safeName)
-                    FileOutputStream(outFile).use { fos ->
-                        fos.write(bytes)
-                        fos.flush()
-                    }
-                    sendBroadcast(Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, Uri.fromFile(outFile)))
-
-                    runOnUiThread {
-                        Toast.makeText(this, "Tersimpan ke Galeri: $safeName", Toast.LENGTH_SHORT).show()
-                        notifyWebStatus("Tersimpan ke Galeri: $safeName")
-                    }
-                }
-            } catch (ex: Exception) {
-                Log.e("MainActivity", "Gagal menyimpan media ke Galeri", ex)
-                runOnUiThread {
-                    notifyWebStatus("Gagal menyimpan ke Galeri: ${ex.message ?: "error"}")
-                }
-            }
-        }
-    }
-        private fun launchSystemCamera(isVideo: Boolean) {
+                    } finally {
+                        rawVideoFile.delete()
+                        muxedFile.delete()
+                        audioFile.delete()
+                private fun launchSystemCamera(isVideo: Boolean) {
         if (!isLicenseVerified) {
             showLicenseDialog(getUniqueDeviceId(), getSavedLicenseKey())
             return
@@ -602,13 +745,27 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun startAudioRecording() {
+            runOnUiThread {
+                startNativeMicRecording()
+            }
+        }
+
+        @JavascriptInterface
+        fun stopAudioRecording() {
+            runOnUiThread {
+                stopNativeMicRecordingInternal(deleteFile = true)
+            }
+        }
+
+        @JavascriptInterface
         fun saveMediaToGallery(base64Data: String, filename: String, isVideo: Boolean) {
             saveMediaBase64ToGallery(base64Data, filename, isVideo)
         }
 
         @JavascriptInterface
-        fun setTorch(enabled: Boolean) {
-            setDeviceTorch(enabled)
+        fun setTorch(enabled: Boolean, preferFront: Boolean = false) {
+            setDeviceTorch(enabled, preferFront)
         }
     }
 
@@ -803,10 +960,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        stopNativeMicRecordingInternal(deleteFile = true)
         if (isDeviceTorchOn) {
-            setDeviceTorch(false)
+            setDeviceTorch(false, preferFront = false)
         }
         super.onDestroy()
         executor.shutdown()
     }
-}
+                    }
+                    
