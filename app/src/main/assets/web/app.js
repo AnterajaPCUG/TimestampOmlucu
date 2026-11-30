@@ -201,7 +201,7 @@ document.getElementById('btnFetchAddress').addEventListener('click', async () =>
     statusText.textContent = 'Gagal memuat alamat otomatis (cek koneksi internet).';
   }
 });
-// === BAGIAN 2: BALIK KAMERA TANPA JEDA, FOTO KAMERA TAMPIL & ON/OFF GALERI ===
+// === BAGIAN 2: BALIK KAMERA LANGSUNG PINDAH, FOTO KAMERA TAMPIL & ON/OFF GALERI ===
 const btnStartCam = document.getElementById('btnStartCam');
 const galleryInputEl = document.getElementById('galleryInput');
 const sourceControlsEl = document.querySelector('.source-controls');
@@ -498,11 +498,35 @@ async function ensureMicStream() {
   }
 }
 
+async function findDeviceIdByFacing(facingMode) {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return null;
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const cams = devices.filter((d) => d.kind === 'videoinput');
+    if (!cams.length) return null;
+
+    const wantFront = facingMode === 'user';
+    const matched = cams.find((d) => {
+      const label = (d.label || '').toLowerCase();
+      return wantFront
+        ? label.includes('front') || label.includes('depan') || label.includes('user') || label.includes('0')
+        : label.includes('back') || label.includes('rear') || label.includes('belakang') || label.includes('environment') || label.includes('1');
+    });
+    if (matched && matched.deviceId) return matched.deviceId;
+    if (cams.length > 1) {
+      return wantFront ? cams[cams.length - 1].deviceId : cams[0].deviceId;
+    }
+    return cams[0].deviceId || null;
+  } catch (_) {
+    return null;
+  }
+}
+
 async function requestCameraStreamFast(facingMode) {
   const attempts = [
+    { video: { facingMode: facingMode }, audio: false },
     { video: { facingMode: { ideal: facingMode } }, audio: false },
-    { video: { facingMode: { exact: facingMode } }, audio: false },
-    { video: true, audio: false }
+    { video: { facingMode: { exact: facingMode } }, audio: false }
   ];
 
   for (const constraints of attempts) {
@@ -510,7 +534,18 @@ async function requestCameraStreamFast(facingMode) {
       return await navigator.mediaDevices.getUserMedia(constraints);
     } catch (_) {}
   }
-  throw new Error('Kamera tidak dapat diakses di WebView');
+
+  const deviceId = await findDeviceIdByFacing(facingMode);
+  if (deviceId) {
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        video: { deviceId: { exact: deviceId } },
+        audio: false
+      });
+    } catch (_) {}
+  }
+
+  return await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
 }
 
 async function openCameraView(isSwitch = false, prevFacingMode = webFacingMode) {
@@ -530,10 +565,11 @@ async function openCameraView(isSwitch = false, prevFacingMode = webFacingMode) 
   if (isSwitch && cameraActive) {
     captureCurrentMediaToTransitionBuffer();
     isSwitchingCamera = true;
-  } else {
-    stopStreamOnly(previousStream);
-    webCamStream = null;
   }
+  // Lepas stream lama sebelum meminta kamera baru agar driver Android tidak mengunci kamera tujuan
+  stopStreamOnly(previousStream);
+  webCamStream = null;
+  await new Promise((r) => setTimeout(r, 80));
 
   try {
     const nextStream = await requestCameraStreamFast(webFacingMode);
@@ -545,12 +581,12 @@ async function openCameraView(isSwitch = false, prevFacingMode = webFacingMode) 
     webCamStream = nextStream;
     galleryActive = false;
     sourceVideo.removeAttribute('src');
+    sourceVideo.srcObject = null;
     sourceVideo.srcObject = nextStream;
     sourceVideo.muted = true;
     sourceVideo.playsInline = true;
     await sourceVideo.play();
 
-    // Tunggu sampai stream kamera baru benar-benar menghasilkan frame valid
     await new Promise((resolve) => {
       let done = false;
       const finish = () => {
@@ -566,14 +602,10 @@ async function openCameraView(isSwitch = false, prevFacingMode = webFacingMode) 
       }
       sourceVideo.addEventListener('playing', () => requestAnimationFrame(finish), { once: true });
       sourceVideo.addEventListener('loadeddata', () => requestAnimationFrame(finish), { once: true });
-      setTimeout(finish, 300);
+      setTimeout(finish, 350);
     });
 
     if (reqId !== switchRequestId) return;
-
-    if (previousStream && previousStream !== nextStream) {
-      stopStreamOnly(previousStream);
-    }
 
     isSwitchingCamera = false;
     hasTransitionFrame = false;
@@ -594,9 +626,6 @@ async function openCameraView(isSwitch = false, prevFacingMode = webFacingMode) 
       webFacingMode = prevFacingMode;
       try {
         const fallbackStream = await requestCameraStreamFast(webFacingMode);
-        if (previousStream && previousStream !== fallbackStream) {
-          stopStreamOnly(previousStream);
-        }
         webCamStream = fallbackStream;
         sourceVideo.removeAttribute('src');
         sourceVideo.srcObject = fallbackStream;
@@ -613,7 +642,6 @@ async function openCameraView(isSwitch = false, prevFacingMode = webFacingMode) 
       } catch (_) {}
     }
 
-    stopStreamOnly(previousStream);
     isSwitchingCamera = false;
     hasTransitionFrame = false;
     cameraActive = false;
@@ -742,7 +770,7 @@ mapScale.addEventListener('input', () => {
 mapOpacity.addEventListener('input', () => {
   mapOpacityVal.textContent = `${mapOpacity.value}%`;
 });
-              // === BAGIAN 3: RENDER MULUS TANPA JEDA, SIMPAN FOTO & PROSES VIDEO BERSUARA ===
+      // === BAGIAN 3: RENDER MULUS TANPA JEDA, SIMPAN FOTO & PROSES VIDEO BERSUARA ===
 let audioCtxForRecord = null;
 let audioDestForRecord = null;
 let galleryAudioSourceNode = null;
