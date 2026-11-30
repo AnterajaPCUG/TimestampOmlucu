@@ -66,7 +66,7 @@ class MainActivity : AppCompatActivity() {
     private val keyLicenseCode = "saved_license_key"
 
     // Isi dengan URL Web App Google Apps Script kamu jika ingin verifikasi online ke Spreadsheet
-    private val licenseScriptUrl = "MASUKKAN_URL_WEB_APP_APPS_SCRIPT_KAMU_DI_SINI"
+    private val licenseScriptUrl = "https://script.google.com/macros/s/AKfycbyqmOzIRRSeLvlztUfR1ZILmSfJZ4gf8rvf9kGJPfP2DPzCwfNl-EtuhdOA18HRsYidTg/exec"
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -171,12 +171,9 @@ class MainActivity : AppCompatActivity() {
                             null
                         )
                     }
-                } else {
-                    notifyWebStatus("Perangkat ini tidak memiliki lampu flash belakang atau akses kamera terpakai.")
                 }
             } catch (ex: Exception) {
-                Log.w("MainActivity", "Gagal menyalakan/mematikan torch perangkat", ex)
-                notifyWebStatus("Lampu flash perangkat tidak bisa diakses saat kamera aktif: ${ex.message ?: "error"}")
+                Log.w("MainActivity", "Torch tidak tersedia untuk kamera aktif", ex)
             }
         }
     }
@@ -342,6 +339,20 @@ class MainActivity : AppCompatActivity() {
 
                     val capturePhotoIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
                     if (capturePhotoIntent.resolveActivity(packageManager) != null) {
+                        try {
+                            val photoFile = File(cacheDir, "chooser_photo_${System.currentTimeMillis()}.jpg")
+                            pendingCameraOutputFile = photoFile
+                            val photoUri = FileProvider.getUriForFile(
+                                this@MainActivity,
+                                "${applicationContext.packageName}.fileprovider",
+                                photoFile
+                            )
+                            capturePhotoIntent.putExtra(MediaStore.EXTRA_OUTPUT, photoUri)
+                            capturePhotoIntent.addFlags(
+                                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            )
+                        } catch (_: Exception) {
+                        }
                         extraIntents.add(capturePhotoIntent)
                     }
 
@@ -373,6 +384,7 @@ class MainActivity : AppCompatActivity() {
                     } catch (ex: Exception) {
                         Log.e("MainActivity", "Gagal membuka file chooser", ex)
                         this@MainActivity.filePathCallback = null
+                        pendingCameraOutputFile = null
                         false
                     }
                 }
