@@ -24,6 +24,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.provider.MediaStore
 import android.provider.Settings
+import android.util.Base64
 import android.util.Log
 import android.view.Gravity
 import android.view.Surface
@@ -49,6 +50,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -211,7 +213,6 @@ class MainActivity : AppCompatActivity() {
         nativePreferFront = preferFront
         activeOverlayInfo = overlayInfo
 
-        // Lepaskan torch kamera2 sementara bila sedang aktif agar sesi perekaman video native mulus
         if (isDeviceTorchOn) {
             setDeviceTorch(false, preferFront = preferFront)
         }
@@ -398,9 +399,8 @@ class MainActivity : AppCompatActivity() {
         if (saveToGallery && outFile != null && outFile.exists() && outFile.length() > 0L) {
             executor.execute {
                 try {
-                    val bytes = outFile.readBytes()
                     val fileName = "Timestamp_Native_${System.currentTimeMillis()}.mp4"
-                    writeVideoBytesToGallery(bytes, fileName)
+                    writeVideoFileToGallery(outFile, fileName)
                 } catch (ex: Exception) {
                     Log.e("MainActivity", "Gagal menyimpan video native ke galeri", ex)
                     notifyWebStatus("Gagal menyimpan video native: ${ex.message}")
@@ -413,7 +413,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun writeVideoBytesToGallery(bytes: ByteArray, safeName: String) {
+    private fun writeVideoFileToGallery(sourceFile: File, safeName: String) {
         val mimeType = "video/mp4"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -426,9 +426,11 @@ class MainActivity : AppCompatActivity() {
             }
             val itemUri = contentResolver.insert(collection, values)
             if (itemUri != null) {
-                contentResolver.openOutputStream(itemUri)?.use { out ->
-                    out.write(bytes)
-                    out.flush()
+                contentResolver.openOutputStream(itemUri)?.use { outStream ->
+                    FileInputStream(sourceFile).use { inStream ->
+                        inStream.copyTo(outStream)
+                    }
+                    outStream.flush()
                 }
                 values.clear()
                 values.put(MediaStore.MediaColumns.IS_PENDING, 0)
@@ -445,13 +447,15 @@ class MainActivity : AppCompatActivity() {
             @Suppress("DEPRECATION")
             val baseDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
             val targetDir = File(baseDir, "TimestampCamera").apply { mkdirs() }
-            val outFile = File(targetDir, safeName)
-            FileOutputStream(outFile).use { fos ->
-                fos.write(bytes)
-                fos.flush()
+            val destFile = File(targetDir, safeName)
+            FileInputStream(sourceFile).use { inStream ->
+                FileOutputStream(destFile).use { outStream ->
+                    inStream.copyTo(outStream)
+                    outStream.flush()
+                }
             }
             @Suppress("DEPRECATION")
-            sendBroadcast(Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, Uri.fromFile(outFile)))
+            sendBroadcast(Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, Uri.fromFile(destFile)))
 
             runOnUiThread {
                 Toast.makeText(this, "Video bersuara tersimpan: $safeName", Toast.LENGTH_SHORT).show()
@@ -635,7 +639,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
-      )
+            )
             setBackgroundColor(Color.parseColor("#0B1120"))
         }
 
@@ -779,8 +783,8 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     base64Data
                 }
-                val finalBytes = Base64.decode(cleanBase64, Base64.DEFAULT)
-                if (finalBytes.isEmpty()) {
+                val videoBytes = Base64.decode(cleanBase64, Base64.DEFAULT)
+                if (videoBytes.isEmpty()) {
                     notifyWebStatus("Gagal menyimpan: data file kosong.")
                     return@execute
                 }
@@ -821,7 +825,7 @@ class MainActivity : AppCompatActivity() {
                     val itemUri = contentResolver.insert(collection, values)
                     if (itemUri != null) {
                         contentResolver.openOutputStream(itemUri)?.use { out ->
-                            out.write(finalBytes)
+                            out.write(videoBytes)
                             out.flush()
                         }
                         values.clear()
@@ -845,7 +849,7 @@ class MainActivity : AppCompatActivity() {
                     val targetDir = File(baseDir, "TimestampCamera").apply { mkdirs() }
                     val outFile = File(targetDir, safeName)
                     FileOutputStream(outFile).use { fos ->
-                        fos.write(finalBytes)
+                        fos.write(videoBytes)
                         fos.flush()
                     }
                     @Suppress("DEPRECATION")
@@ -864,349 +868,3 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-        private fun launchSystemCamera(isVideo: Boolean) {
-        if (!isLicenseVerified) {
-            showLicenseDialog(getUniqueDeviceId(), getSavedLicenseKey())
-            return
-        }
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            ensureBasicPermissions()
-            return
-        }
-
-        this@MainActivity.filePathCallback?.onReceiveValue(null)
-        this@MainActivity.filePathCallback = null
-        this@MainActivity.directCameraCallback = { uri ->
-            if (uri != null) {
-                val safeUri = uri.toString().replace("\\", "\\\\").replace("'", "\\'")
-                val label = if (isVideo) "Video Kamera" else "Foto Kamera"
-                val safeLabel = label.replace("'", "\\'")
-                runOnUiThread {
-                    webView.evaluateJavascript(
-                        "if (typeof window.onNativeMediaPicked === 'function') window.onNativeMediaPicked('$safeUri', '$safeLabel');",
-                        null
-                    )
-                }
-            } else {
-                notifyWebStatus("Pengambilan kamera dibatalkan.")
-            }
-        }
-        chooserLaunchedAtMs = System.currentTimeMillis()
-
-        val intent = Intent(
-            if (isVideo) MediaStore.ACTION_VIDEO_CAPTURE else MediaStore.ACTION_IMAGE_CAPTURE
-        )
-        if (!isVideo) {
-            try {
-                val photoFile = File(cacheDir, "cam_photo_${System.currentTimeMillis()}.jpg")
-                pendingCameraOutputFile = photoFile
-                val photoUri = FileProvider.getUriForFile(
-                    this,
-                    "${applicationContext.packageName}.fileprovider",
-                    photoFile
-                )
-                intent.putExtra(MediaStore.EXTRA_OUTPUT, photoUri)
-                intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            } catch (ex: Exception) {
-                Log.w("MainActivity", "Fallback tanpa EXTRA_OUTPUT kamera", ex)
-                pendingCameraOutputFile = null
-            }
-        } else {
-            pendingCameraOutputFile = null
-        }
-
-        try {
-            webFileChooserLauncher.launch(intent)
-        } catch (ex: Exception) {
-            Log.e("MainActivity", "Gagal membuka kamera sistem", ex)
-            this@MainActivity.directCameraCallback = null
-            pendingCameraOutputFile = null
-            notifyWebStatus("Gagal membuka kamera sistem.")
-        }
-    }
-
-    private fun resolveWebAssetUrl(): String {
-        val candidates = listOf(
-            "web/index.html",
-            "aplikasi/src/utama/aset/web/index.html",
-            "index.html"
-        )
-        for (path in candidates) {
-            try {
-                assets.open(path).close()
-                return "file:///android_asset/$path"
-            } catch (_: Exception) {
-            }
-        }
-        return "file:///android_asset/web/index.html"
-    }
-
-    private fun loadWebApp() {
-        val targetUrl = resolveWebAssetUrl()
-        runOnUiThread {
-            if (webView.url != targetUrl) {
-                webView.loadUrl(targetUrl)
-            }
-        }
-    }
-
-    private fun notifyWebStatus(message: String) {
-        val safeMsg = message.replace("\\", "\\\\").replace("'", "\\'")
-        runOnUiThread {
-            if (::webView.isInitialized) {
-                webView.evaluateJavascript(
-                    "if (typeof window.onNativeStatus === 'function') window.onNativeStatus('$safeMsg');",
-                    null
-                )
-            }
-        }
-    }
-
-    inner class NativeBridge {
-        @JavascriptInterface
-        fun openCamera(facing: String? = null) {
-            runOnUiThread {
-                launchSystemCamera(isVideo = false)
-            }
-        }
-
-        @JavascriptInterface
-        fun openVideoCamera() {
-            runOnUiThread {
-                launchSystemCamera(isVideo = true)
-            }
-        }
-
-        @JavascriptInterface
-        fun startNativeVideoRecord(overlayInfo: String = "", preferFront: Boolean = false) {
-            startNativeVideoRecording(overlayInfo, preferFront)
-        }
-
-        @JavascriptInterface
-        fun stopNativeVideoRecord(saveToGallery: Boolean = true) {
-            stopNativeVideoRecordingAndSave(saveToGallery)
-        }
-
-        @JavascriptInterface
-        fun startAudioRecording() {
-            // Dipertahankan untuk kompatibilitas JS
-        }
-
-        @JavascriptInterface
-        fun stopAudioRecording() {
-            // Dipertahankan untuk kompatibilitas JS
-        }
-
-        @JavascriptInterface
-        fun saveMediaToGallery(base64Data: String, filename: String, isVideo: Boolean) {
-            saveMediaBase64ToGallery(base64Data, filename, isVideo)
-        }
-
-        @JavascriptInterface
-        fun setTorch(enabled: Boolean, preferFront: Boolean = false) {
-            setDeviceTorch(enabled, preferFront)
-        }
-    }
-
-    private fun getUniqueDeviceId(): String {
-        val androidId = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)
-        return if (androidId.isNullOrBlank()) "UNKNOWN-DEVICE" else androidId.uppercase(Locale.ROOT)
-    }
-
-    private fun getSavedLicenseKey(): String {
-        val prefs = getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-        return prefs.getString(keyLicenseCode, "").orEmpty()
-    }
-
-    private fun storeLicenseKey(key: String) {
-        val prefs = getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-        prefs.edit().putString(keyLicenseCode, key).apply()
-    }
-
-    private fun verifyLicenseLocally(deviceId: String, key: String): Boolean {
-        val cleanKey = key.trim().uppercase(Locale.ROOT)
-        if (cleanKey.isEmpty()) return false
-        val expectedSuffix = deviceId.takeLast(4)
-        return cleanKey == "TS-BUDI-001" || (cleanKey.startsWith("TS-") && cleanKey.endsWith(expectedSuffix))
-    }
-
-    private fun runLicenseVerification(
-        inputKey: String,
-        onResult: (valid: Boolean, message: String) -> Unit
-    ) {
-        executor.execute {
-            val deviceId = getUniqueDeviceId()
-            val trimmedUrl = licenseScriptUrl.trim()
-
-            if (trimmedUrl.startsWith("http://") || trimmedUrl.startsWith("https://")) {
-                try {
-                    val encodedKey = URLEncoder.encode(inputKey.trim(), "UTF-8")
-                    val encodedDevice = URLEncoder.encode(deviceId, "UTF-8")
-                    val sep = if (trimmedUrl.contains("?")) "&" else "?"
-                    val fullUrl = "$trimmedUrl${sep}key=$encodedKey&license_key=$encodedKey&deviceId=$encodedDevice&device_id=$encodedDevice"
-
-                    val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
-                        requestMethod = "GET"
-                        connectTimeout = 10000
-                        readTimeout = 10000
-                    }
-
-                    val code = conn.responseCode
-                    val body = if (code in 200..299) {
-                        conn.inputStream.bufferedReader().use { it.readText() }
-                    } else {
-                        conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                    }
-                    conn.disconnect()
-
-                    val clean = body.trim()
-                    val lower = clean.lowercase(Locale.ROOT)
-                    val isOnlineValid = code in 200..299 && (
-                        lower.contains("\"valid\":true") ||
-                            lower.contains("\"valid\": true") ||
-                            lower.contains("\"status\":\"active\"") ||
-                            lower.contains("\"status\": \"active\"") ||
-                            lower == "valid" ||
-                            lower == "active" ||
-                            lower == "ok"
-                        )
-
-                    if (isOnlineValid) {
-                        onResult(true, "Lisensi aktif")
-                        return@execute
-                    }
-
-                    if (verifyLicenseLocally(deviceId, inputKey)) {
-                        onResult(true, "Lisensi aktif (lokal)")
-                        return@execute
-                    }
-
-                    val errMsg = if (clean.isNotEmpty() && clean.length < 120) {
-                        clean
-                    } else {
-                        "Kode lisensi tidak valid untuk perangkat ini"
-                    }
-                    onResult(false, errMsg)
-                    return@execute
-                } catch (ex: Exception) {
-                    Log.e("MainActivity", "Gagal cek lisensi online", ex)
-                }
-            }
-
-            val isLocalValid = verifyLicenseLocally(deviceId, inputKey)
-            if (isLocalValid) {
-                onResult(true, "Lisensi valid")
-            } else {
-                onResult(false, "Kode lisensi tidak valid untuk perangkat ini")
-            }
-        }
-    }
-
-    private fun showLicenseDialog(deviceId: String, currentKey: String) {
-        val dialogView = layoutInflater.inflate(R.layout.dialog_license, null)
-        val deviceIdLabel = dialogView.findViewById<TextView>(R.id.tvDeviceIdInfo)
-        val licenseKeyField = dialogView.findViewById<EditText>(R.id.etLicenseKey)
-        val licenseStatusLabel = dialogView.findViewById<TextView>(R.id.tvLicenseStatus)
-        val activateBtn = dialogView.findViewById<Button>(R.id.btnVerifyLicense)
-
-        deviceIdLabel?.text = "Device ID: $deviceId"
-        licenseKeyField?.setText(currentKey)
-        licenseStatusLabel?.text = ""
-
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Aktivasi Lisensi Aplikasi")
-            .setView(dialogView)
-            .setCancelable(false)
-            .create()
-
-        activateBtn?.setOnClickListener {
-            val inputKey = licenseKeyField?.text?.toString()?.trim().orEmpty()
-            if (inputKey.isEmpty()) {
-                licenseStatusLabel?.text = "Masukkan kode lisensi terlebih dahulu"
-                return@setOnClickListener
-            }
-
-            activateBtn.isEnabled = false
-            activateBtn.text = "Memeriksa..."
-            licenseStatusLabel?.text = ""
-
-            runLicenseVerification(inputKey) { valid: Boolean, message: String ->
-                runOnUiThread {
-                    activateBtn.isEnabled = true
-                    activateBtn.text = "Aktifkan"
-                    if (valid) {
-                        storeLicenseKey(inputKey)
-                        isLicenseVerified = true
-                        dialog.dismiss()
-                        Toast.makeText(this, "Lisensi aktif", Toast.LENGTH_SHORT).show()
-                        loadWebApp()
-                        ensureBasicPermissions()
-                    } else {
-                        licenseStatusLabel?.text = message
-                        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
-                    }
-                }
-            }
-        }
-
-        dialog.show()
-    }
-
-    private fun ensureBasicPermissions() {
-        val needed = mutableListOf<String>()
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            needed.add(Manifest.permission.CAMERA)
-        }
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            needed.add(Manifest.permission.RECORD_AUDIO)
-        }
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            needed.add(Manifest.permission.ACCESS_FINE_LOCATION)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_IMAGES)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                needed.add(Manifest.permission.READ_MEDIA_IMAGES)
-            }
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VIDEO)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                needed.add(Manifest.permission.READ_MEDIA_VIDEO)
-            }
-        } else {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                needed.add(Manifest.permission.READ_EXTERNAL_STORAGE)
-            }
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                needed.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-            }
-        }
-
-        if (needed.isNotEmpty()) {
-            permissionLauncher.launch(needed.toTypedArray())
-        }
-    }
-
-    override fun onDestroy() {
-        stopNativeVideoRecordingAndSave(saveToGallery = false)
-        stopCameraThread()
-        if (isDeviceTorchOn) {
-            setDeviceTorch(false, preferFront = false)
-        }
-        super.onDestroy()
-        executor.shutdown()
-    }
-}
