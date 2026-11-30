@@ -215,7 +215,7 @@ class MainActivity : AppCompatActivity() {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            val relDir = "${Environment.DIRECTORY_MOVIES}/TimestampCamera"
+            val relDir = "${Environment.DIRECTORY_RECORDINGS}/TimestampCamera"
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, audioName)
                 put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
@@ -233,13 +233,15 @@ class MainActivity : AppCompatActivity() {
                 contentResolver.update(uri, values, null, null)
             }
         } else {
-            val baseDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+            @Suppress("DEPRECATION")
+            val baseDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_RECORDINGS)
             val targetDir = File(baseDir, "TimestampCamera").apply { mkdirs() }
             val outFile = File(targetDir, audioName)
             FileOutputStream(outFile).use { fos ->
                 fos.write(bytes)
                 fos.flush()
             }
+            @Suppress("DEPRECATION")
             sendBroadcast(Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, Uri.fromFile(outFile)))
         }
     }
@@ -682,7 +684,7 @@ class MainActivity : AppCompatActivity() {
                     if (safeName.lowercase(Locale.ROOT).endsWith(".png")) "image/png" else "image/jpeg"
                 }
 
-                val extraInfo = if (savedSeparateAudio) " (+ suara .m4a di Movies/TimestampCamera)" else ""
+                val extraInfo = if (savedSeparateAudio) " (+ suara .m4a di Recordings/TimestampCamera)" else ""
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val collection = if (isVideo) {
@@ -722,6 +724,7 @@ class MainActivity : AppCompatActivity() {
                         notifyWebStatus("Gagal membuat entri Galeri.")
                     }
                 } else {
+                    @Suppress("DEPRECATION")
                     val baseDir = if (isVideo) {
                         Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
                     } else {
@@ -733,6 +736,7 @@ class MainActivity : AppCompatActivity() {
                         fos.write(finalBytes)
                         fos.flush()
                     }
+                    @Suppress("DEPRECATION")
                     sendBroadcast(Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, Uri.fromFile(outFile)))
 
                     runOnUiThread {
