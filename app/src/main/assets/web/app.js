@@ -45,7 +45,7 @@ let galleryMediaType = null; // 'image' | 'video' | null
 let isSwitchingCamera = false;
 let switchRequestId = 0;
 
-// Buffer frame terakhir agar ganti kamera depan/belakang tetap bersambung
+// Buffer frame terakhir agar ganti kamera depan/belakang tetap bersambung tanpa jeda
 const transitionFrameCanvas = document.createElement('canvas');
 transitionFrameCanvas.width = LOCKED_WIDTH;
 transitionFrameCanvas.height = LOCKED_HEIGHT;
@@ -201,7 +201,7 @@ document.getElementById('btnFetchAddress').addEventListener('click', async () =>
     statusText.textContent = 'Gagal memuat alamat otomatis (cek koneksi internet).';
   }
 });
-// === BAGIAN 2: GANTI KAMERA CEPAT, KUNCI MODE KAMERA/GALERI & LAMPU ===
+// === BAGIAN 2: BALIK KAMERA TANPA JEDA, FOTO KAMERA TAMPIL & ON/OFF GALERI ===
 const btnStartCam = document.getElementById('btnStartCam');
 const galleryInputEl = document.getElementById('galleryInput');
 const sourceControlsEl = document.querySelector('.source-controls');
@@ -416,6 +416,40 @@ window.onNativeMediaPicked = function (url, label) {
   loadMediaUrl(url, label || 'Hasil Kamera');
 };
 
+function applyLoadedImage(url, labelName) {
+  sourceVideo.pause();
+  sourceVideo.removeAttribute('src');
+  const loader = new Image();
+  loader.crossOrigin = 'anonymous';
+  loader.onload = async () => {
+    try {
+      if (typeof loader.decode === 'function') {
+        await loader.decode();
+      }
+    } catch (_) {}
+    sourceImage.onload = null;
+    sourceImage.src = loader.src;
+    galleryMediaType = 'image';
+    galleryActive = true;
+    cameraActive = false;
+    mediaMode = 'gallery-image';
+    syncSourceButtonsUI();
+    statusText.textContent = `Galeri: ON — Foto dimuat: ${labelName}.`;
+  };
+  loader.onerror = () => {
+    sourceImage.onload = () => {
+      galleryMediaType = 'image';
+      galleryActive = true;
+      cameraActive = false;
+      mediaMode = 'gallery-image';
+      syncSourceButtonsUI();
+      statusText.textContent = `Galeri: ON — Foto dimuat: ${labelName}.`;
+    };
+    sourceImage.src = url;
+  };
+  loader.src = url;
+}
+
 function loadMediaUrl(url, labelName) {
   stopWebCamera(true);
   const lower = `${url || ''} ${labelName || ''}`.toLowerCase();
@@ -439,17 +473,7 @@ function loadMediaUrl(url, labelName) {
       statusText.textContent = `Galeri: ON — Video dimuat: ${labelName}.`;
     };
   } else {
-    sourceVideo.pause();
-    sourceVideo.removeAttribute('src');
-    sourceImage.onload = () => {
-      galleryMediaType = 'image';
-      galleryActive = true;
-      cameraActive = false;
-      mediaMode = 'gallery-image';
-      syncSourceButtonsUI();
-      statusText.textContent = `Galeri: ON — Foto dimuat: ${labelName}.`;
-    };
-    sourceImage.src = url;
+    applyLoadedImage(url, labelName);
   }
 }
 
@@ -502,13 +526,12 @@ async function openCameraView(isSwitch = false, prevFacingMode = webFacingMode) 
     return;
   }
 
+  const previousStream = webCamStream;
   if (isSwitch && cameraActive) {
     captureCurrentMediaToTransitionBuffer();
     isSwitchingCamera = true;
-    stopStreamOnly(webCamStream);
-    webCamStream = null;
   } else {
-    stopStreamOnly(webCamStream);
+    stopStreamOnly(previousStream);
     webCamStream = null;
   }
 
@@ -527,20 +550,30 @@ async function openCameraView(isSwitch = false, prevFacingMode = webFacingMode) 
     sourceVideo.playsInline = true;
     await sourceVideo.play();
 
+    // Tunggu sampai stream kamera baru benar-benar menghasilkan frame valid
     await new Promise((resolve) => {
-      if (sourceVideo.videoWidth > 0 && sourceVideo.videoHeight > 0) {
-        resolve();
-        return;
-      }
-      const onReady = () => {
-        sourceVideo.removeEventListener('loadeddata', onReady);
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        sourceVideo.removeEventListener('playing', finish);
+        sourceVideo.removeEventListener('loadeddata', finish);
         resolve();
       };
-      sourceVideo.addEventListener('loadeddata', onReady);
-      setTimeout(resolve, 90);
+      if (sourceVideo.readyState >= 2 && sourceVideo.videoWidth > 0 && sourceVideo.videoHeight > 0) {
+        requestAnimationFrame(() => finish());
+        return;
+      }
+      sourceVideo.addEventListener('playing', () => requestAnimationFrame(finish), { once: true });
+      sourceVideo.addEventListener('loadeddata', () => requestAnimationFrame(finish), { once: true });
+      setTimeout(finish, 300);
     });
 
     if (reqId !== switchRequestId) return;
+
+    if (previousStream && previousStream !== nextStream) {
+      stopStreamOnly(previousStream);
+    }
 
     isSwitchingCamera = false;
     hasTransitionFrame = false;
@@ -561,6 +594,9 @@ async function openCameraView(isSwitch = false, prevFacingMode = webFacingMode) 
       webFacingMode = prevFacingMode;
       try {
         const fallbackStream = await requestCameraStreamFast(webFacingMode);
+        if (previousStream && previousStream !== fallbackStream) {
+          stopStreamOnly(previousStream);
+        }
         webCamStream = fallbackStream;
         sourceVideo.removeAttribute('src');
         sourceVideo.srcObject = fallbackStream;
@@ -577,6 +613,7 @@ async function openCameraView(isSwitch = false, prevFacingMode = webFacingMode) 
       } catch (_) {}
     }
 
+    stopStreamOnly(previousStream);
     isSwitchingCamera = false;
     hasTransitionFrame = false;
     cameraActive = false;
@@ -637,17 +674,7 @@ galleryInputEl.addEventListener('change', (e) => {
   const url = URL.createObjectURL(file);
 
   if (isImage) {
-    sourceVideo.pause();
-    sourceVideo.removeAttribute('src');
-    sourceImage.onload = () => {
-      galleryMediaType = 'image';
-      galleryActive = true;
-      cameraActive = false;
-      mediaMode = 'gallery-image';
-      syncSourceButtonsUI();
-      statusText.textContent = `Galeri: ON — Foto galeri dimuat: ${file.name}.`;
-    };
-    sourceImage.src = url;
+    applyLoadedImage(url, file.name);
   } else if (isVideo) {
     sourceImage.removeAttribute('src');
     sourceVideo.src = url;
@@ -715,7 +742,7 @@ mapScale.addEventListener('input', () => {
 mapOpacity.addEventListener('input', () => {
   mapOpacityVal.textContent = `${mapOpacity.value}%`;
 });
-     // === BAGIAN 3: RENDER BERSAMBUNG, SIMPAN FOTO & PROSES VIDEO BERSUARA ===
+              // === BAGIAN 3: RENDER MULUS TANPA JEDA, SIMPAN FOTO & PROSES VIDEO BERSUARA ===
 let audioCtxForRecord = null;
 let audioDestForRecord = null;
 let galleryAudioSourceNode = null;
@@ -800,46 +827,47 @@ function renderLoop() {
   } else {
     ctx.fillStyle = '#1e293b';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-  }
 
-  if (
-    cameraActive &&
-    mediaMode === 'web-camera' &&
-    !galleryActive &&
-    sourceVideo.srcObject &&
-    sourceVideo.videoWidth &&
-    sourceVideo.videoHeight
-  ) {
-    ctx.save();
-    ctx.globalAlpha = 1;
-    ctx.filter = lampOn ? 'brightness(1.85) contrast(1.15)' : 'none';
-    drawMediaCover(sourceVideo, sourceVideo.videoWidth, sourceVideo.videoHeight);
-    ctx.restore();
-  } else if (
-    galleryActive &&
-    !cameraActive &&
-    mediaMode === 'gallery-video' &&
-    !sourceVideo.srcObject &&
-    sourceVideo.videoWidth &&
-    sourceVideo.videoHeight
-  ) {
-    ctx.save();
-    ctx.globalAlpha = 1;
-    ctx.filter = lampOn ? 'brightness(1.85) contrast(1.15)' : 'none';
-    drawMediaCover(sourceVideo, sourceVideo.videoWidth, sourceVideo.videoHeight);
-    ctx.restore();
-  } else if (
-    galleryActive &&
-    !cameraActive &&
-    mediaMode === 'gallery-image' &&
-    sourceImage.naturalWidth &&
-    sourceImage.naturalHeight
-  ) {
-    ctx.save();
-    ctx.globalAlpha = 1;
-    ctx.filter = lampOn ? 'brightness(1.85) contrast(1.15)' : 'none';
-    drawMediaCover(sourceImage, sourceImage.naturalWidth, sourceImage.naturalHeight);
-    ctx.restore();
+    if (
+      cameraActive &&
+      mediaMode === 'web-camera' &&
+      !galleryActive &&
+      sourceVideo.srcObject &&
+      sourceVideo.readyState >= 2 &&
+      sourceVideo.videoWidth &&
+      sourceVideo.videoHeight
+    ) {
+      ctx.save();
+      ctx.globalAlpha = 1;
+      ctx.filter = lampOn ? 'brightness(1.85) contrast(1.15)' : 'none';
+      drawMediaCover(sourceVideo, sourceVideo.videoWidth, sourceVideo.videoHeight);
+      ctx.restore();
+    } else if (
+      galleryActive &&
+      !cameraActive &&
+      mediaMode === 'gallery-video' &&
+      !sourceVideo.srcObject &&
+      sourceVideo.videoWidth &&
+      sourceVideo.videoHeight
+    ) {
+      ctx.save();
+      ctx.globalAlpha = 1;
+      ctx.filter = lampOn ? 'brightness(1.85) contrast(1.15)' : 'none';
+      drawMediaCover(sourceVideo, sourceVideo.videoWidth, sourceVideo.videoHeight);
+      ctx.restore();
+    } else if (
+      galleryActive &&
+      !cameraActive &&
+      mediaMode === 'gallery-image' &&
+      sourceImage.naturalWidth &&
+      sourceImage.naturalHeight
+    ) {
+      ctx.save();
+      ctx.globalAlpha = 1;
+      ctx.filter = lampOn ? 'brightness(1.85) contrast(1.15)' : 'none';
+      drawMediaCover(sourceImage, sourceImage.naturalWidth, sourceImage.naturalHeight);
+      ctx.restore();
+    }
   }
 
   drawOverlays();
@@ -1147,3 +1175,4 @@ function stopVideoProcessing() {
 }
 
 init();
+    
