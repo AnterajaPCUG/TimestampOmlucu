@@ -148,7 +148,7 @@ class MainActivity : AppCompatActivity() {
             showLicenseDialog(deviceId, savedKey)
         }
     }
-    @Suppress("DEPRECATION")
+        @Suppress("DEPRECATION")
     private fun startNativeMicRecording() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
@@ -629,7 +629,82 @@ class MainActivity : AppCompatActivity() {
                         rawVideoFile.delete()
                         muxedFile.delete()
                         audioFile.delete()
-                private fun launchSystemCamera(isVideo: Boolean) {
+            }
+                } else {
+                    audioFile?.delete()
+                }
+
+                val mimeType = if (isVideo) {
+                    if (safeName.lowercase(Locale.ROOT).endsWith(".webm")) "video/webm" else "video/mp4"
+                } else {
+                    if (safeName.lowercase(Locale.ROOT).endsWith(".png")) "image/png" else "image/jpeg"
+                }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val collection = if (isVideo) {
+                        MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                    } else {
+                        MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                    }
+
+                    val relDir = if (isVideo) {
+                        "${Environment.DIRECTORY_MOVIES}/TimestampCamera"
+                    } else {
+                        "${Environment.DIRECTORY_PICTURES}/TimestampCamera"
+                    }
+
+                    val values = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, relDir)
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+
+                    val itemUri = contentResolver.insert(collection, values)
+                    if (itemUri != null) {
+                        contentResolver.openOutputStream(itemUri)?.use { out ->
+                            out.write(finalBytes)
+                            out.flush()
+                        }
+                        values.clear()
+                        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                        contentResolver.update(itemUri, values, null, null)
+
+                        runOnUiThread {
+                            Toast.makeText(this, "Tersimpan ke Galeri: $safeName", Toast.LENGTH_SHORT).show()
+                            notifyWebStatus("Tersimpan ke Galeri: $safeName")
+                        }
+                    } else {
+                        notifyWebStatus("Gagal membuat entri Galeri.")
+                    }
+                } else {
+                    val baseDir = if (isVideo) {
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+                    } else {
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+                    }
+                    val targetDir = File(baseDir, "TimestampCamera").apply { mkdirs() }
+                    val outFile = File(targetDir, safeName)
+                    FileOutputStream(outFile).use { fos ->
+                        fos.write(finalBytes)
+                        fos.flush()
+                    }
+                    sendBroadcast(Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, Uri.fromFile(outFile)))
+
+                    runOnUiThread {
+                        Toast.makeText(this, "Tersimpan ke Galeri: $safeName", Toast.LENGTH_SHORT).show()
+                        notifyWebStatus("Tersimpan ke Galeri: $safeName")
+                    }
+                }
+            } catch (ex: Exception) {
+                Log.e("MainActivity", "Gagal menyimpan media ke Galeri", ex)
+                runOnUiThread {
+                    notifyWebStatus("Gagal menyimpan ke Galeri: ${ex.message ?: "error"}")
+                }
+            }
+        }
+    }
+        private fun launchSystemCamera(isVideo: Boolean) {
         if (!isLicenseVerified) {
             showLicenseDialog(getUniqueDeviceId(), getSavedLicenseKey())
             return
@@ -967,5 +1042,4 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
         executor.shutdown()
     }
-                    }
-                    
+}
