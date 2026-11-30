@@ -148,7 +148,7 @@ class MainActivity : AppCompatActivity() {
             showLicenseDialog(deviceId, savedKey)
         }
     }
-        @Suppress("DEPRECATION")
+    @Suppress("DEPRECATION")
     private fun startNativeMicRecording() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
@@ -204,6 +204,43 @@ class MainActivity : AppCompatActivity() {
         if (deleteFile) {
             nativeAudioFile?.delete()
             nativeAudioFile = null
+        }
+    }
+
+    private fun saveAudioFileToMovies(audioFile: File, baseName: String) {
+        if (!audioFile.exists() || audioFile.length() <= 0L) return
+        val bytes = audioFile.readBytes()
+        val audioName = "$baseName.m4a"
+        val mimeType = "audio/mp4"
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val relDir = "${Environment.DIRECTORY_MOVIES}/TimestampCamera"
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, audioName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relDir)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = contentResolver.insert(collection, values)
+            if (uri != null) {
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(bytes)
+                    out.flush()
+                }
+                values.clear()
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                contentResolver.update(uri, values, null, null)
+            }
+        } else {
+            val baseDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+            val targetDir = File(baseDir, "TimestampCamera").apply { mkdirs() }
+            val outFile = File(targetDir, audioName)
+            FileOutputStream(outFile).use { fos ->
+                fos.write(bytes)
+                fos.flush()
+            }
+            sendBroadcast(Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, Uri.fromFile(outFile)))
         }
     }
 
@@ -285,7 +322,7 @@ class MainActivity : AppCompatActivity() {
             muxer.stop()
             muxedOutFile.exists() && muxedOutFile.length() > 0L
         } catch (ex: Exception) {
-            Log.w("MainActivity", "Muxing audio/video gagal, pakai file asli", ex)
+            Log.w("MainActivity", "Muxing audio/video gagal, simpan audio terpisah", ex)
             false
         } finally {
             try {
@@ -616,6 +653,7 @@ class MainActivity : AppCompatActivity() {
                     filename
                 }
 
+                var savedSeparateAudio = false
                 if (isVideo && audioFile != null && audioFile.exists() && audioFile.length() > 0L) {
                     val rawVideoFile = File(cacheDir, "raw_vid_${System.currentTimeMillis()}.webm")
                     val muxedFile = File(cacheDir, "muxed_vid_${System.currentTimeMillis()}.mp4")
@@ -624,12 +662,16 @@ class MainActivity : AppCompatActivity() {
                         if (muxAudioIntoVideoFile(rawVideoFile, audioFile, muxedFile)) {
                             finalBytes = muxedFile.readBytes()
                             safeName = safeName.replace(Regex("\\.(webm|mkv|3gp)$", RegexOption.IGNORE_CASE), ".mp4")
+                        } else {
+                            val baseWithoutExt = safeName.substringBeforeLast(".")
+                            saveAudioFileToMovies(audioFile, baseWithoutExt)
+                            savedSeparateAudio = true
                         }
                     } finally {
                         rawVideoFile.delete()
                         muxedFile.delete()
                         audioFile.delete()
-            }
+                    }
                 } else {
                     audioFile?.delete()
                 }
@@ -639,6 +681,8 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     if (safeName.lowercase(Locale.ROOT).endsWith(".png")) "image/png" else "image/jpeg"
                 }
+
+                val extraInfo = if (savedSeparateAudio) " (+ suara .m4a di Movies/TimestampCamera)" else ""
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val collection = if (isVideo) {
@@ -671,8 +715,8 @@ class MainActivity : AppCompatActivity() {
                         contentResolver.update(itemUri, values, null, null)
 
                         runOnUiThread {
-                            Toast.makeText(this, "Tersimpan ke Galeri: $safeName", Toast.LENGTH_SHORT).show()
-                            notifyWebStatus("Tersimpan ke Galeri: $safeName")
+                            Toast.makeText(this, "Tersimpan ke Galeri: $safeName$extraInfo", Toast.LENGTH_SHORT).show()
+                            notifyWebStatus("Tersimpan ke Galeri: $safeName$extraInfo")
                         }
                     } else {
                         notifyWebStatus("Gagal membuat entri Galeri.")
@@ -692,8 +736,8 @@ class MainActivity : AppCompatActivity() {
                     sendBroadcast(Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, Uri.fromFile(outFile)))
 
                     runOnUiThread {
-                        Toast.makeText(this, "Tersimpan ke Galeri: $safeName", Toast.LENGTH_SHORT).show()
-                        notifyWebStatus("Tersimpan ke Galeri: $safeName")
+                        Toast.makeText(this, "Tersimpan ke Galeri: $safeName$extraInfo", Toast.LENGTH_SHORT).show()
+                        notifyWebStatus("Tersimpan ke Galeri: $safeName$extraInfo")
                     }
                 }
             } catch (ex: Exception) {
