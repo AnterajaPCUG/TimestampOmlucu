@@ -201,7 +201,7 @@ document.getElementById('btnFetchAddress').addEventListener('click', async () =>
     statusText.textContent = 'Gagal memuat alamat otomatis (cek koneksi internet).';
   }
 });
-// === BAGIAN 2: BALIK KAMERA LANGSUNG PINDAH, FOTO KAMERA TAMPIL & ON/OFF GALERI ===
+// === BAGIAN 2: KAMERA MANTAP, FOTO KAMERA MASUK KE CANVAS & LAMPU ===
 const btnStartCam = document.getElementById('btnStartCam');
 const galleryInputEl = document.getElementById('galleryInput');
 const sourceControlsEl = document.querySelector('.source-controls');
@@ -317,7 +317,7 @@ async function applyHardwareTorch(enable) {
   }
   if (window.NativeBridge && typeof window.NativeBridge.setTorch === 'function') {
     try {
-      window.NativeBridge.setTorch(wantTorch);
+      window.NativeBridge.setTorch(wantTorch && webFacingMode === 'environment');
     } catch (_) {}
   }
 }
@@ -338,7 +338,9 @@ btnTorch.addEventListener('click', async () => {
   lampOn = !lampOn;
   syncLampButtonUI();
   await applyHardwareTorch(lampOn);
-  statusText.textContent = lampOn ? 'Lampu: ON.' : 'Lampu: OFF.';
+  statusText.textContent = lampOn
+    ? (webFacingMode === 'user' ? 'Lampu: ON (Mode layar depan).' : 'Lampu: ON.')
+    : 'Lampu: OFF.';
 });
 
 function stopStreamOnly(streamToStop) {
@@ -419,16 +421,12 @@ window.onNativeMediaPicked = function (url, label) {
 function applyLoadedImage(url, labelName) {
   sourceVideo.pause();
   sourceVideo.removeAttribute('src');
-  const loader = new Image();
-  loader.crossOrigin = 'anonymous';
-  loader.onload = async () => {
-    try {
-      if (typeof loader.decode === 'function') {
-        await loader.decode();
-      }
-    } catch (_) {}
-    sourceImage.onload = null;
-    sourceImage.src = loader.src;
+  sourceVideo.srcObject = null;
+  cameraActive = false;
+  isSwitchingCamera = false;
+  hasTransitionFrame = false;
+
+  const activateImageState = () => {
     galleryMediaType = 'image';
     galleryActive = true;
     cameraActive = false;
@@ -436,18 +434,24 @@ function applyLoadedImage(url, labelName) {
     syncSourceButtonsUI();
     statusText.textContent = `Galeri: ON — Foto dimuat: ${labelName}.`;
   };
-  loader.onerror = () => {
-    sourceImage.onload = () => {
-      galleryMediaType = 'image';
-      galleryActive = true;
-      cameraActive = false;
-      mediaMode = 'gallery-image';
-      syncSourceButtonsUI();
-      statusText.textContent = `Galeri: ON — Foto dimuat: ${labelName}.`;
-    };
-    sourceImage.src = url;
+
+  sourceImage.onload = async () => {
+    try {
+      if (typeof sourceImage.decode === 'function') {
+        await sourceImage.decode();
+      }
+    } catch (_) {}
+    activateImageState();
   };
-  loader.src = url;
+  sourceImage.onerror = () => {
+    activateImageState();
+  };
+  sourceImage.src = url;
+  setTimeout(() => {
+    if (sourceImage.src === url && sourceImage.complete && sourceImage.naturalWidth > 0) {
+      activateImageState();
+    }
+  }, 150);
 }
 
 function loadMediaUrl(url, labelName) {
@@ -460,6 +464,7 @@ function loadMediaUrl(url, labelName) {
 
   if (isVideo) {
     sourceImage.removeAttribute('src');
+    sourceVideo.srcObject = null;
     sourceVideo.src = url;
     sourceVideo.loop = true;
     sourceVideo.muted = false;
@@ -477,9 +482,13 @@ function loadMediaUrl(url, labelName) {
   }
 }
 
-async function ensureMicStream() {
-  if (micStream && micStream.active && micStream.getAudioTracks().some((t) => t.readyState === 'live')) {
+async function ensureMicStream(forceFresh = false) {
+  if (!forceFresh && micStream && micStream.active && micStream.getAudioTracks().some((t) => t.readyState === 'live')) {
     return micStream;
+  }
+  if (forceFresh && micStream) {
+    stopStreamOnly(micStream);
+    micStream = null;
   }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return null;
   try {
@@ -566,7 +575,6 @@ async function openCameraView(isSwitch = false, prevFacingMode = webFacingMode) 
     captureCurrentMediaToTransitionBuffer();
     isSwitchingCamera = true;
   }
-  // Lepas stream lama sebelum meminta kamera baru agar driver Android tidak mengunci kamera tujuan
   stopStreamOnly(previousStream);
   webCamStream = null;
   await new Promise((r) => setTimeout(r, 80));
@@ -613,7 +621,7 @@ async function openCameraView(isSwitch = false, prevFacingMode = webFacingMode) 
     galleryActive = false;
     mediaMode = 'web-camera';
     syncSourceButtonsUI();
-    ensureMicStream().catch(() => {});
+    ensureMicStream(false).catch(() => {});
     if (lampOn) {
       await applyHardwareTorch(true);
     }
@@ -770,7 +778,7 @@ mapScale.addEventListener('input', () => {
 mapOpacity.addEventListener('input', () => {
   mapOpacityVal.textContent = `${mapOpacity.value}%`;
 });
-      // === BAGIAN 3: RENDER MULUS TANPA JEDA, SIMPAN FOTO & PROSES VIDEO BERSUARA ===
+  // === BAGIAN 3: RENDER FOTO/KAMERA + OVERLAY & SUARA REKAMAN ===
 let audioCtxForRecord = null;
 let audioDestForRecord = null;
 let galleryAudioSourceNode = null;
@@ -887,6 +895,7 @@ function renderLoop() {
       galleryActive &&
       !cameraActive &&
       mediaMode === 'gallery-image' &&
+      sourceImage.complete &&
       sourceImage.naturalWidth &&
       sourceImage.naturalHeight
     ) {
@@ -1078,9 +1087,10 @@ function getSupportedVideoMimeType() {
 async function attachAudioToCanvasStream(canvasStream) {
   let hasAudio = false;
 
-  const activeMic = await ensureMicStream();
+  const activeMic = await ensureMicStream(true);
   if (activeMic && activeMic.getAudioTracks().length > 0) {
     activeMic.getAudioTracks().forEach((track) => {
+      track.enabled = true;
       if (track.readyState === 'live' && !canvasStream.getAudioTracks().some((t) => t.id === track.id)) {
         canvasStream.addTrack(track);
         hasAudio = true;
@@ -1203,4 +1213,4 @@ function stopVideoProcessing() {
 }
 
 init();
-    
+                
