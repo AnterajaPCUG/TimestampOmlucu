@@ -57,11 +57,14 @@ class MainActivity : AppCompatActivity() {
     private var directCameraCallback: ((Uri?) -> Unit)? = null
     private var chooserLaunchedAtMs: Long = 0L
 
+    private var backTorchCameraId: String? = null
+    private var isDeviceTorchOn: Boolean = false
+
     private val prefsName = "timestamp_license_prefs"
     private val keyLicenseCode = "saved_license_key"
 
     // Isi dengan URL Web App Google Apps Script kamu jika ingin verifikasi online ke Spreadsheet
-    private val licenseScriptUrl = "‎https://script.google.com/macros/s/AKfycbyqmOzIRRSeLvlztUfR1ZILmSfJZ4gf8rvf9kGJPfP2DPzCwfNl-EtuhdOA18HRsYidTg/exec"
+    private val licenseScriptUrl = "https://script.google.com/macros/s/AKfycbyqmOzIRRSeLvlztUfR1ZILmSfJZ4gf8rvf9kGJPfP2DPzCwfNl-EtuhdOA18HRsYidTg/exec"
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -122,6 +125,49 @@ class MainActivity : AppCompatActivity() {
             ensureBasicPermissions()
         } else {
             showLicenseDialog(deviceId, savedKey)
+        }
+    }
+
+    private fun findBackFlashCameraId(): String? {
+        if (backTorchCameraId != null) return backTorchCameraId
+        val cameraManager = getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return null
+        return try {
+            val found = cameraManager.cameraIdList.firstOrNull { id ->
+                val chars = cameraManager.getCameraCharacteristics(id)
+                val facing = chars.get(CameraCharacteristics.LENS_FACING)
+                val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                facing == CameraCharacteristics.LENS_FACING_BACK && hasFlash
+            }
+            backTorchCameraId = found
+            found
+        } catch (ex: Exception) {
+            Log.w("MainActivity", "Gagal mencari kamera flash belakang", ex)
+            null
+        }
+    }
+
+    private fun setDeviceTorch(enable: Boolean) {
+        runOnUiThread {
+            try {
+                val cameraManager = getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+                val camId = findBackFlashCameraId()
+                if (cameraManager != null && camId != null) {
+                    cameraManager.setTorchMode(camId, enable)
+                    isDeviceTorchOn = enable
+                    val stateStr = if (enable) "true" else "false"
+                    if (::webView.isInitialized) {
+                        webView.evaluateJavascript(
+                            "if (typeof window.onNativeLampState === 'function') window.onNativeLampState($stateStr);",
+                            null
+                        )
+                    }
+                } else {
+                    notifyWebStatus("Perangkat ini tidak memiliki lampu flash belakang atau akses kamera terpakai.")
+                }
+            } catch (ex: Exception) {
+                Log.w("MainActivity", "Gagal menyalakan/mematikan torch perangkat", ex)
+                notifyWebStatus("Lampu flash perangkat tidak bisa diakses saat kamera aktif: ${ex.message ?: "error"}")
+            }
         }
     }
 
@@ -521,22 +567,7 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun setTorch(enabled: Boolean) {
-            runOnUiThread {
-                try {
-                    val cameraManager = getSystemService(Context.CAMERA_SERVICE) as? CameraManager
-                    val cameraId = cameraManager?.cameraIdList?.firstOrNull { id ->
-                        val chars = cameraManager.getCameraCharacteristics(id)
-                        val facing = chars.get(CameraCharacteristics.LENS_FACING)
-                        val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-                        facing == CameraCharacteristics.LENS_FACING_BACK && hasFlash
-                    }
-                    if (cameraId != null) {
-                        cameraManager.setTorchMode(cameraId, enabled)
-                    }
-                } catch (ex: Exception) {
-                    Log.w("MainActivity", "Gagal mengatur torch kamera", ex)
-                }
-            }
+            setDeviceTorch(enabled)
         }
     }
 
@@ -731,6 +762,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (isDeviceTorchOn) {
+            setDeviceTorch(false)
+        }
         super.onDestroy()
         executor.shutdown()
     }
