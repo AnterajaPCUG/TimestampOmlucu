@@ -9,27 +9,17 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.Cursor
 import android.graphics.Color
-import android.graphics.SurfaceTexture
-import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
-import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
-import android.hardware.camera2.CaptureRequest
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
-import android.os.Handler
-import android.os.HandlerThread
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Base64
 import android.util.Log
-import android.view.Gravity
-import android.view.Surface
-import android.view.TextureView
-import android.view.View
 import android.view.ViewGroup
 import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
@@ -64,8 +54,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var executor: ExecutorService
     private lateinit var rootContainer: FrameLayout
     private lateinit var webView: WebView
-    private lateinit var nativePreviewView: TextureView
-    private lateinit var nativeOverlayBadge: TextView
 
     private var isLicenseVerified: Boolean = false
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
@@ -76,15 +64,9 @@ class MainActivity : AppCompatActivity() {
     private val activeTorchCameraIds = mutableSetOf<String>()
     private var isDeviceTorchOn: Boolean = false
 
-    private var cameraThread: HandlerThread? = null
-    private var cameraHandler: Handler? = null
-    private var cameraDevice: CameraDevice? = null
-    private var captureSession: CameraCaptureSession? = null
-    private var nativeMediaRecorder: MediaRecorder? = null
-    private var nativeVideoFile: File? = null
-    private var isRecordingNativeVideo: Boolean = false
-    private var nativePreferFront: Boolean = false
-    private var activeOverlayInfo: String = ""
+    private var nativeAudioRecorder: MediaRecorder? = null
+    private var nativeAudioFile: File? = null
+    private var isRecordingNativeAudio: Boolean = false
 
     private val prefsName = "timestamp_license_prefs"
     private val keyLicenseCode = "saved_license_key"
@@ -148,7 +130,6 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         executor = Executors.newSingleThreadExecutor()
-        startCameraThread()
 
         setupUi()
 
@@ -163,222 +144,53 @@ class MainActivity : AppCompatActivity() {
             showLicenseDialog(deviceId, savedKey)
         }
     }
-    private fun startCameraThread() {
-        if (cameraThread != null) return
-        val thread = HandlerThread("NativeCameraThread").apply { start() }
-        cameraThread = thread
-        cameraHandler = Handler(thread.looper)
-    }
-
-    private fun stopCameraThread() {
-        try {
-            cameraThread?.quitSafely()
-            cameraThread?.join(500)
-        } catch (_: Exception) {
-        }
-        cameraThread = null
-        cameraHandler = null
-    }
-
-    private fun findCameraId(preferFront: Boolean): String? {
-        val manager = getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return null
-        val targetFacing = if (preferFront) {
-            CameraCharacteristics.LENS_FACING_FRONT
-        } else {
-            CameraCharacteristics.LENS_FACING_BACK
-        }
-        return try {
-            val ids = manager.cameraIdList
-            ids.firstOrNull { id ->
-                manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == targetFacing
-            } ?: ids.firstOrNull()
-        } catch (ex: Exception) {
-            Log.w("MainActivity", "Gagal mencari cameraId native", ex)
-            null
-        }
-    }
-
-    @SuppressLint("MissingPermission")
     @Suppress("DEPRECATION")
-    private fun startNativeVideoRecording(overlayInfo: String, preferFront: Boolean) {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED ||
-            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+    private fun startNativeMicRecording() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
         ) {
             ensureBasicPermissions()
-            notifyWebStatus("Pastikan izin Kamera & Mikrofon sudah diizinkan.")
+            notifyWebStatus("Izin mikrofon belum diberikan.")
             return
         }
-
-        if (isRecordingNativeVideo) return
-        nativePreferFront = preferFront
-        activeOverlayInfo = overlayInfo
-
-        if (isDeviceTorchOn) {
-            setDeviceTorch(false, preferFront = preferFront)
-        }
-
-        runOnUiThread {
-            nativePreviewView.visibility = View.VISIBLE
-            nativeOverlayBadge.visibility = View.VISIBLE
-            nativeOverlayBadge.text = if (overlayInfo.isNotBlank()) {
-                "REKAM + SUARA NATIVE\n$overlayInfo"
-            } else {
-                "REKAM VIDEO + SUARA NATIVE..."
-            }
-            notifyWebStatus("Menyiapkan kamera & suara native...")
-
-            val beginWithTexture = {
-                val texture = nativePreviewView.surfaceTexture
-                if (texture != null) {
-                    texture.setDefaultBufferSize(1280, 720)
-                    openCameraAndStartRecorder(Surface(texture))
-                } else {
-                    notifyWebStatus("Surface pratinjau native belum siap.")
-                }
-            }
-
-            if (nativePreviewView.isAvailable) {
-                beginWithTexture()
-            } else {
-                nativePreviewView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                    override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-                        nativePreviewView.surfaceTextureListener = null
-                        surface.setDefaultBufferSize(1280, 720)
-                        openCameraAndStartRecorder(Surface(surface))
-                    }
-
-                    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {}
-                    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean = true
-                    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
-                }
-            }
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    @Suppress("DEPRECATION")
-    private fun openCameraAndStartRecorder(previewSurface: Surface) {
-        val manager = getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return
-        val camId = findCameraId(nativePreferFront)
-        if (camId == null) {
-            notifyWebStatus("Kamera native tidak ditemukan.")
-            stopNativeVideoRecordingAndSave(saveToGallery = false)
-            return
-        }
+        stopNativeMicRecordingInternal(deleteFile = true)
 
         try {
-            val outVideo = File(cacheDir, "native_vid_${System.currentTimeMillis()}.mp4")
+            val outAudio = File(cacheDir, "mic_record_${System.currentTimeMillis()}.m4a")
             val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 MediaRecorder(this)
             } else {
                 MediaRecorder()
             }
-
             recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
-            recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE)
             recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
             recorder.setAudioSamplingRate(44100)
             recorder.setAudioEncodingBitRate(128000)
-            recorder.setVideoEncodingBitRate(4_500_000)
-            recorder.setVideoFrameRate(30)
-            recorder.setVideoSize(1280, 720)
-            if (nativePreferFront) {
-                recorder.setOrientationHint(270)
-            } else {
-                recorder.setOrientationHint(90)
-            }
-            recorder.setOutputFile(outVideo.absolutePath)
+            recorder.setOutputFile(outAudio.absolutePath)
             recorder.prepare()
+            recorder.start()
 
-            nativeMediaRecorder = recorder
-            nativeVideoFile = outVideo
-
-            manager.openCamera(camId, object : CameraDevice.StateCallback() {
-                override fun onOpened(device: CameraDevice) {
-                    cameraDevice = device
-                    try {
-                        val recSurface = recorder.surface
-                        val targets = listOf(previewSurface, recSurface)
-                        device.createCaptureSession(targets, object : CameraCaptureSession.StateCallback() {
-                            override fun onConfigured(session: CameraCaptureSession) {
-                                captureSession = session
-                                try {
-                                    val reqBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
-                                        addTarget(previewSurface)
-                                        addTarget(recSurface)
-                                        set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                                    }
-                                    session.setRepeatingRequest(reqBuilder.build(), null, cameraHandler)
-                                    recorder.start()
-                                    isRecordingNativeVideo = true
-                                    notifyWebStatus("Merekam video + suara mikrofon aktif...")
-                                } catch (ex: Exception) {
-                                    Log.e("MainActivity", "Gagal memulai capture/record native", ex)
-                                    notifyWebStatus("Gagal memulai rekaman native: ${ex.message}")
-                                    stopNativeVideoRecordingAndSave(saveToGallery = false)
-                                }
-                            }
-
-                            override fun onConfigureFailed(session: CameraCaptureSession) {
-                                notifyWebStatus("Gagal konfigurasi sesi kamera native.")
-                                stopNativeVideoRecordingAndSave(saveToGallery = false)
-                            }
-                        }, cameraHandler)
-                    } catch (ex: Exception) {
-                        Log.e("MainActivity", "Gagal membuat capture session", ex)
-                        stopNativeVideoRecordingAndSave(saveToGallery = false)
-                    }
-                }
-
-                override fun onDisconnected(device: CameraDevice) {
-                    device.close()
-                    cameraDevice = null
-                    stopNativeVideoRecordingAndSave(saveToGallery = false)
-                }
-
-                override fun onError(device: CameraDevice, error: Int) {
-                    device.close()
-                    cameraDevice = null
-                    notifyWebStatus("Error kamera native (kode $error).")
-                    stopNativeVideoRecordingAndSave(saveToGallery = false)
-                }
-            }, cameraHandler)
+            nativeAudioRecorder = recorder
+            nativeAudioFile = outAudio
+            isRecordingNativeAudio = true
+            notifyWebStatus("Perekaman suara mikrofon native aktif...")
         } catch (ex: Exception) {
-            Log.e("MainActivity", "Gagal menyiapkan MediaRecorder native", ex)
-            notifyWebStatus("Gagal menyiapkan perekam video native: ${ex.message}")
-            stopNativeVideoRecordingAndSave(saveToGallery = false)
+            Log.w("MainActivity", "Gagal memulai perekaman suara native", ex)
+            nativeAudioRecorder = null
+            nativeAudioFile = null
+            isRecordingNativeAudio = false
+            notifyWebStatus("Gagal memulai rekaman mikrofon: ${ex.message ?: "error"}")
         }
     }
 
-    private fun stopNativeVideoRecordingAndSave(saveToGallery: Boolean) {
-        val wasRecording = isRecordingNativeVideo
-        isRecordingNativeVideo = false
-
-        try {
-            captureSession?.stopRepeating()
-        } catch (_: Exception) {
-        }
-        try {
-            captureSession?.close()
-        } catch (_: Exception) {
-        }
-        captureSession = null
-
-        try {
-            cameraDevice?.close()
-        } catch (_: Exception) {
-        }
-        cameraDevice = null
-
-        val rec = nativeMediaRecorder
-        nativeMediaRecorder = null
+    private fun stopNativeMicRecordingInternal(deleteFile: Boolean) {
+        val rec = nativeAudioRecorder
+        nativeAudioRecorder = null
+        isRecordingNativeAudio = false
         if (rec != null) {
             try {
-                if (wasRecording) {
-                    rec.stop()
-                }
+                rec.stop()
             } catch (_: Exception) {
             }
             try {
@@ -387,83 +199,55 @@ class MainActivity : AppCompatActivity() {
             } catch (_: Exception) {
             }
         }
-
-        val outFile = nativeVideoFile
-        nativeVideoFile = null
-
-        runOnUiThread {
-            nativePreviewView.visibility = View.GONE
-            nativeOverlayBadge.visibility = View.GONE
-        }
-
-        if (saveToGallery && outFile != null && outFile.exists() && outFile.length() > 0L) {
-            executor.execute {
-                try {
-                    val fileName = "Timestamp_Native_${System.currentTimeMillis()}.mp4"
-                    writeVideoFileToGallery(outFile, fileName)
-                } catch (ex: Exception) {
-                    Log.e("MainActivity", "Gagal menyimpan video native ke galeri", ex)
-                    notifyWebStatus("Gagal menyimpan video native: ${ex.message}")
-                } finally {
-                    outFile.delete()
-                }
-            }
-        } else {
-            outFile?.delete()
+        if (deleteFile) {
+            nativeAudioFile?.delete()
+            nativeAudioFile = null
         }
     }
 
-    private fun writeVideoFileToGallery(sourceFile: File, safeName: String) {
-        val mimeType = "video/mp4"
+    private fun saveAudioFileToRecordings(audioFile: File, baseName: String) {
+        if (!audioFile.exists() || audioFile.length() <= 0L) return
+        val audioName = "$baseName.m4a"
+        val mimeType = "audio/mp4"
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            val relDir = "${Environment.DIRECTORY_MOVIES}/TimestampCamera"
+            val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val relDir = "${Environment.DIRECTORY_RECORDINGS}/TimestampCamera"
             val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                put(MediaStore.MediaColumns.DISPLAY_NAME, audioName)
                 put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
                 put(MediaStore.MediaColumns.RELATIVE_PATH, relDir)
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
-            val itemUri = contentResolver.insert(collection, values)
-            if (itemUri != null) {
-                contentResolver.openOutputStream(itemUri)?.use { outStream ->
-                    FileInputStream(sourceFile).use { inStream ->
+            val uri = contentResolver.insert(collection, values)
+            if (uri != null) {
+                contentResolver.openOutputStream(uri)?.use { outStream ->
+                    FileInputStream(audioFile).use { inStream ->
                         inStream.copyTo(outStream)
                     }
                     outStream.flush()
                 }
                 values.clear()
                 values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                contentResolver.update(itemUri, values, null, null)
-
-                runOnUiThread {
-                    Toast.makeText(this, "Video bersuara tersimpan: $safeName", Toast.LENGTH_SHORT).show()
-                    notifyWebStatus("Video bersuara tersimpan ke Galeri: $safeName")
-                }
-            } else {
-                notifyWebStatus("Gagal membuat entri Galeri untuk video.")
+                contentResolver.update(uri, values, null, null)
             }
         } else {
             @Suppress("DEPRECATION")
-            val baseDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+            val baseDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_RECORDINGS)
             val targetDir = File(baseDir, "TimestampCamera").apply { mkdirs() }
-            val destFile = File(targetDir, safeName)
-            FileInputStream(sourceFile).use { inStream ->
-                FileOutputStream(destFile).use { outStream ->
+            val outFile = File(targetDir, audioName)
+            FileInputStream(audioFile).use { inStream ->
+                FileOutputStream(outFile).use { outStream ->
                     inStream.copyTo(outStream)
                     outStream.flush()
                 }
             }
             @Suppress("DEPRECATION")
-            sendBroadcast(Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, Uri.fromFile(destFile)))
-
-            runOnUiThread {
-                Toast.makeText(this, "Video bersuara tersimpan: $safeName", Toast.LENGTH_SHORT).show()
-                notifyWebStatus("Video bersuara tersimpan ke Galeri: $safeName")
-            }
+            sendBroadcast(Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, Uri.fromFile(outFile)))
         }
     }
-        private fun findTorchCameraIds(preferFront: Boolean): List<String> {
+
+    private fun findTorchCameraIds(preferFront: Boolean): List<String> {
         val cameraManager = getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return emptyList()
         return try {
             val ids = cameraManager.cameraIdList.toList()
@@ -531,8 +315,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-
-    private fun copyUriToCacheFile(sourceUri: Uri): Uri {
+        private fun copyUriToCacheFile(sourceUri: Uri): Uri {
         return try {
             val mime = contentResolver.getType(sourceUri).orEmpty().lowercase(Locale.ROOT)
             val rawStr = sourceUri.toString().lowercase(Locale.ROOT)
@@ -745,38 +528,16 @@ class MainActivity : AppCompatActivity() {
             }
         }
         rootContainer.addView(webView)
-
-        nativePreviewView = TextureView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-            visibility = View.GONE
-        }
-        rootContainer.addView(nativePreviewView)
-
-        nativeOverlayBadge = TextView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.END
-            ).apply {
-                setMargins(24, 24, 24, 96)
-            }
-            setBackgroundColor(Color.parseColor("#B30F172A"))
-            setTextColor(Color.WHITE)
-            textSize = 12f
-            setPadding(16, 12, 16, 12)
-            visibility = View.GONE
-        }
-        rootContainer.addView(nativeOverlayBadge)
-
         setContentView(rootContainer)
     }
 
     private fun saveMediaBase64ToGallery(base64Data: String, filename: String, isVideo: Boolean) {
         executor.execute {
             try {
+                stopNativeMicRecordingInternal(deleteFile = false)
+                val audioFile = nativeAudioFile
+                nativeAudioFile = null
+
                 val cleanBase64 = if (base64Data.contains(",")) {
                     base64Data.substringAfter(",")
                 } else {
@@ -784,6 +545,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 val videoBytes = Base64.decode(cleanBase64, Base64.DEFAULT)
                 if (videoBytes.isEmpty()) {
+                    audioFile?.delete()
                     notifyWebStatus("Gagal menyimpan: data file kosong.")
                     return@execute
                 }
@@ -795,11 +557,26 @@ class MainActivity : AppCompatActivity() {
                     filename
                 }
 
+                var savedSeparateAudio = false
+                if (isVideo && audioFile != null && audioFile.exists() && audioFile.length() > 0L) {
+                    try {
+                        val baseWithoutExt = safeName.substringBeforeLast(".")
+                        saveAudioFileToRecordings(audioFile, baseWithoutExt)
+                        savedSeparateAudio = true
+                    } finally {
+                        audioFile.delete()
+                    }
+                } else {
+                    audioFile?.delete()
+                }
+
                 val mimeType = if (isVideo) {
                     if (safeName.lowercase(Locale.ROOT).endsWith(".webm")) "video/webm" else "video/mp4"
                 } else {
                     if (safeName.lowercase(Locale.ROOT).endsWith(".png")) "image/png" else "image/jpeg"
                 }
+
+                val extraInfo = if (savedSeparateAudio) " (+ suara .m4a di Recordings/TimestampCamera)" else ""
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val collection = if (isVideo) {
@@ -832,8 +609,8 @@ class MainActivity : AppCompatActivity() {
                         contentResolver.update(itemUri, values, null, null)
 
                         runOnUiThread {
-                            Toast.makeText(this, "Tersimpan ke Galeri: $safeName", Toast.LENGTH_SHORT).show()
-                            notifyWebStatus("Tersimpan ke Galeri: $safeName")
+                            Toast.makeText(this, "Tersimpan ke Galeri: $safeName$extraInfo", Toast.LENGTH_SHORT).show()
+                            notifyWebStatus("Tersimpan ke Galeri: $safeName$extraInfo")
                         }
                     } else {
                         notifyWebStatus("Gagal membuat entri Galeri.")
@@ -855,8 +632,8 @@ class MainActivity : AppCompatActivity() {
                     sendBroadcast(Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, Uri.fromFile(outFile)))
 
                     runOnUiThread {
-                        Toast.makeText(this, "Tersimpan ke Galeri: $safeName", Toast.LENGTH_SHORT).show()
-                        notifyWebStatus("Tersimpan ke Galeri: $safeName")
+                        Toast.makeText(this, "Tersimpan ke Galeri: $safeName$extraInfo", Toast.LENGTH_SHORT).show()
+                        notifyWebStatus("Tersimpan ke Galeri: $safeName$extraInfo")
                     }
                 }
             } catch (ex: Exception) {
@@ -983,21 +760,17 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun startNativeVideoRecord(overlayInfo: String = "", preferFront: Boolean = false) {
-            startNativeVideoRecording(overlayInfo, preferFront)
-        }
-
-        @JavascriptInterface
-        fun stopNativeVideoRecord(saveToGallery: Boolean = true) {
-            stopNativeVideoRecordingAndSave(saveToGallery)
-        }
-
-        @JavascriptInterface
         fun startAudioRecording() {
+            runOnUiThread {
+                startNativeMicRecording()
+            }
         }
 
         @JavascriptInterface
         fun stopAudioRecording() {
+            runOnUiThread {
+                stopNativeMicRecordingInternal(deleteFile = true)
+            }
         }
 
         @JavascriptInterface
@@ -1202,8 +975,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        stopNativeVideoRecordingAndSave(saveToGallery = false)
-        stopCameraThread()
+        stopNativeMicRecordingInternal(deleteFile = true)
         if (isDeviceTorchOn) {
             setDeviceTorch(false, preferFront = false)
         }
